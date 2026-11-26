@@ -1,0 +1,195 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model UserProfile {
+  id               Int      @id @default(1)
+  name             String   @default("Personal Profile")
+  age              Int
+  sex              String   @default("unspecified") // male | female | unspecified
+  heightCm         Float
+  currentWeightKg  Float
+  startingWeightKg Float
+  targetWeightKg   Float
+  activityLevel    String   @default("moderate") // sedentary | light | moderate | active | very_active
+  objective        String   @default("maintain") // lose | maintain | gain
+  bmr              Int
+  tdee             Int
+  calorieTarget    Int
+  proteinTargetG   Int
+  carbsTargetG     Int
+  fatTargetG       Int
+  macroOverride    Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+model Food {
+  id              Int        @id @default(autoincrement())
+  name            String
+  localName       String?
+  category        String
+  servingName     String     @default("1 serving")
+  servingSizeG    Float      @default(100)
+  caloriesPer100g Float
+  proteinPer100g  Float
+  carbsPer100g    Float
+  fatPer100g      Float
+  fiberPer100g    Float      @default(0)
+  barcode         String?    @unique
+  source          String     @default("Approximate Reference (Editable)")
+  isVerified      Boolean    @default(false)
+  isCustom        Boolean    @default(false)
+  notes           String?
+  mealItems       MealItem[]
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  @@index([name])
+  @@index([category])
+}
+
+model Meal {
+  id         Int        @id @default(autoincrement())
+  dateStr    String     // YYYY-MM-DD local date
+  category   String     // BREAKFAST | LUNCH | DINNER | SNACKS
+  timeStr    String     // HH:mm
+  notes      String?
+  imagePath  String?    // relative filename in data/uploads/
+  aiUsed     Boolean    @default(false)
+  aiProvider String?    // GEMINI | OLLAMA | MANUAL
+  items      MealItem[]
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+
+  @@index([dateStr])
+  @@index([dateStr, category])
+}
+
+model MealItem {
+  id              Int      @id @default(autoincrement())
+  mealId          Int
+  meal            Meal     @relation(fields: [mealId], references: [id], onDelete: Cascade)
+  foodId          Int?
+  food            Food?    @relation(fields: [foodId], references: [id], onDelete: SetNull)
+  foodName        String
+  portionG        Float
+  quantityLabel   String?
+  calories        Float
+  proteinG        Float
+  carbsG          Float
+  fatG            Float
+  source          String   @default("Manual Entry")
+  isAiEstimate    Boolean  @default(false)
+  confidence      Float?
+  cookingMethod   String?
+  ingredientsJson String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([mealId])
+}
+
+model WeightEntry {
+  id        Int      @id @default(autoincrement())
+  dateStr   String   // YYYY-MM-DD
+  weightKg  Float
+  note      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([dateStr])
+}
+
+model BodyMeasurement {
+  id        Int      @id @default(autoincrement())
+  dateStr   String   // YYYY-MM-DD
+  waistCm   Float?
+  chestCm   Float?
+  hipsCm    Float?
+  armsCm    Float?
+  thighsCm  Float?
+  note      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([dateStr])
+}
+
+model ExerciseEntry {
+  id                Int      @id @default(autoincrement())
+  dateStr           String   // YYYY-MM-DD
+  timeStr           String   // HH:mm
+  category          String   // walking | running | cycling | push_ups | squats | skipping | dumbbell | custom
+  name              String
+  durationMin       Int      @default(0)
+  sets              Int?
+  reps              Int?
+  distanceKm        Float?
+  estimatedCalories Float
+  isEstimate        Boolean  @default(true)
+  notes             String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([dateStr])
+}
+
+model WaterEntry {
+  id        Int      @id @default(autoincrement())
+  dateStr   String   // YYYY-MM-DD
+  timeStr   String   // HH:mm
+  amountMl  Int
+  note      String?
+  createdAt DateTime @default(now())
+
+  @@index([dateStr])
+}
+
+model SavedMeal {
+  id            Int      @id @default(autoincrement())
+  name          String
+  category      String   @default("LUNCH")
+  itemsJson     String   // JSON array of { foodId?, foodName, portionG, calories, proteinG, carbsG, fatG, source }
+  totalCalories Float
+  totalProteinG Float
+  totalCarbsG   Float
+  totalFatG     Float
+  useCount      Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+model AISettings {
+  id                 Int       @id @default(1)
+  activeProvider     String    @default("GEMINI") // GEMINI | OLLAMA | MANUAL
+  geminiModel        String    @default("gemini-3.8-flash")
+  ollamaEndpoint     String    @default("http://127.0.0.1:11434")
+  ollamaModel        String    @default("llava")
+  lastSuccessAt      DateTime?
+  lastError          String?
+  lastErrorCode      String?
+  quotaExhausted     Boolean   @default(false)
+  quotaExhaustedAt   DateTime?
+  localRequestsToday Int       @default(0)
+  localRequestsDate  String?
+  localRequestsTotal Int       @default(0)
+  updatedAt          DateTime  @updatedAt
+}
+
+model AppSettings {
+  id                       Int      @id @default(1)
+  language                 String   @default("en") // en | ms
+  theme                    String   @default("dark") // dark | light | system
+  waterTargetMl            Int      @default(2500)
+  weightUnit               String   @default("kg") // kg | lb
+  subtractExerciseCalories Boolean  @default(false)
+  pinEnabled               Boolean  @default(false)
+  pinHash                  String?
+  updatedAt                DateTime @updatedAt
+}
