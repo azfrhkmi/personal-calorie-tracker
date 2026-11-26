@@ -11,36 +11,35 @@ import {
   type FitnessObjective,
   type SexOption,
 } from "@/lib/calculations";
-import { apiFetch } from "@/lib/client-utils";
-import { AlertCircle, CheckCircle2, Sparkles } from "lucide-react";
+import type { LocalProfile } from "@/lib/storage";
+import { CheckCircle2, Sparkles } from "lucide-react";
 
-export interface ExistingProfileData {
-  name: string;
-  age: number;
-  sex: string;
-  heightCm: number;
-  currentWeightKg: number;
-  startingWeightKg: number;
-  targetWeightKg: number;
-  activityLevel: string;
-  objective: string;
-  calorieTarget: number;
-  proteinTargetG: number;
-  carbsTargetG: number;
-  fatTargetG: number;
-  macroOverride: boolean;
-  bmr?: number;
-  tdee?: number;
-}
+export type ExistingProfileData = LocalProfile;
 
 interface ProfileFormProps {
-  initialProfile?: ExistingProfileData | null;
+  initialProfile?: LocalProfile | null;
+  onSaveProfile: (input: {
+    name: string;
+    age: number;
+    sex: SexOption;
+    heightCm: number;
+    currentWeightKg: number;
+    targetWeightKg: number;
+    activityLevel: ActivityLevel;
+    objective: FitnessObjective;
+    macroOverride?: boolean;
+    calorieTarget?: number;
+    proteinTargetG?: number;
+    carbsTargetG?: number;
+    fatTargetG?: number;
+  }) => void;
   onSaved?: () => void;
   compact?: boolean;
 }
 
 export function ProfileForm({
   initialProfile,
+  onSaveProfile,
   onSaved,
   compact = false,
 }: ProfileFormProps) {
@@ -80,8 +79,6 @@ export function ProfileForm({
     String(initialProfile?.fatTargetG || 60)
   );
 
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   const preview = useMemo(() => {
@@ -98,42 +95,32 @@ export function ProfileForm({
     });
   }, [age, sex, heightCm, currentWeightKg, activityLevel, objective]);
 
-  async function handleSubmit(e: React.FormEvent) {
+  function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
-    setSavedNotice(null);
-    setSaving(true);
-    try {
-      await apiFetch("/api/profile", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name,
-          age: Number(age),
-          sex,
-          heightCm: Number(heightCm),
-          currentWeightKg: Number(currentWeightKg),
-          targetWeightKg: Number(targetWeightKg),
-          activityLevel,
-          objective,
-          macroOverride,
-          ...(macroOverride
-            ? {
-                calorieTarget: Number(calorieTarget),
-                proteinTargetG: Number(proteinTargetG),
-                carbsTargetG: Number(carbsTargetG),
-                fatTargetG: Number(fatTargetG),
-              }
-            : {}),
-        }),
-      });
-      setSavedNotice("Profile and nutrition targets saved to local SQLite.");
-      if (onSaved) onSaved();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save profile");
-    } finally {
-      setSaving(false);
-    }
+    onSaveProfile({
+      name: name.trim() || "Personal Profile",
+      age: Math.min(110, Math.max(13, Math.round(Number(age) || 28))),
+      sex,
+      heightCm: Math.min(250, Math.max(90, Number(heightCm) || 170)),
+      currentWeightKg: Math.min(
+        350,
+        Math.max(25, Number(currentWeightKg) || 70)
+      ),
+      targetWeightKg: Math.min(350, Math.max(25, Number(targetWeightKg) || 65)),
+      activityLevel,
+      objective,
+      macroOverride,
+      ...(macroOverride
+        ? {
+            calorieTarget: Math.max(1000, Number(calorieTarget) || 2000),
+            proteinTargetG: Math.max(20, Number(proteinTargetG) || 120),
+            carbsTargetG: Math.max(20, Number(carbsTargetG) || 200),
+            fatTargetG: Math.max(15, Number(fatTargetG) || 60),
+          }
+        : {}),
+    });
+    setSavedNotice("Profile and nutrition targets saved locally in your browser.");
+    if (onSaved) onSaved();
   }
 
   return (
@@ -368,13 +355,6 @@ export function ProfileForm({
         )}
       </div>
 
-      {error && (
-        <div className="flex items-center gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
-
       {savedNotice && (
         <div className="flex items-center gap-2 rounded-xl border border-primary/40 bg-primary/10 px-3 py-2 text-xs text-primary">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
@@ -384,10 +364,15 @@ export function ProfileForm({
 
       <Button
         type="submit"
-        disabled={saving}
-        className={compact ? "w-full sm:w-auto h-10 rounded-xl" : "w-full sm:w-auto h-11 px-6 rounded-xl font-semibold"}
+        className={
+          compact
+            ? "w-full sm:w-auto h-10 rounded-xl"
+            : "w-full sm:w-auto h-11 px-6 rounded-xl font-semibold"
+        }
       >
-        {saving ? "Saving..." : initialProfile ? "Update Profile & Targets" : "Create Profile & Start Tracking"}
+        {initialProfile
+          ? "Update Profile & Targets"
+          : "Create Profile & Start Tracking"}
       </Button>
     </form>
   );

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Droplets, Plus, Trash2 } from "lucide-react";
 import {
   Bar,
@@ -15,104 +15,68 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useApp } from "@/components/app-context";
-import { apiFetch, getNowTimeStr } from "@/lib/client-utils";
-
-interface WaterEntryRow {
-  id: number;
-  dateStr: string;
-  timeStr: string;
-  amountMl: number;
-  note: string | null;
-}
+import { getNowTimeStr } from "@/lib/client-utils";
+import { getDateRangeList } from "@/lib/calculations";
 
 export default function WaterPage() {
-  const { selectedDate, t, refreshAppState } = useApp();
-  const [totalMl, setTotalMl] = useState(0);
-  const [targetMl, setTargetMl] = useState(2500);
-  const [newTargetInput, setNewTargetInput] = useState("2500");
-  const [entries, setEntries] = useState<WaterEntryRow[]>([]);
-  const [history, setHistory] = useState<
-    Array<{ dateStr: string; label: string; amountMl: number }>
-  >([]);
+  const {
+    store,
+    selectedDate,
+    waterTargetMl,
+    t,
+    addWater,
+    deleteWater,
+    updatePreferences,
+  } = useApp();
+
+  const [newTargetInput, setNewTargetInput] = useState<string | null>(null);
   const [customMl, setCustomMl] = useState("300");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
-  const loadWater = useCallback(async () => {
-    if (!selectedDate) return;
-    try {
-      const res = await apiFetch<{
-        totalMl: number;
-        targetMl: number;
-        entries: WaterEntryRow[];
-        history: Array<{ dateStr: string; label: string; amountMl: number }>;
-      }>(`/api/water?date=${encodeURIComponent(selectedDate)}`, {
-        cache: "no-store",
-      });
-      setTotalMl(res.totalMl);
-      setTargetMl(res.targetMl);
-      setNewTargetInput(String(res.targetMl));
-      setEntries(res.entries);
-      setHistory(res.history);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load water logs");
-    }
-  }, [selectedDate]);
+  const entries = useMemo(() => {
+    if (!selectedDate) return [];
+    return store.waterEntries
+      .filter((w) => w.dateStr === selectedDate)
+      .sort((a, b) => b.timeStr.localeCompare(a.timeStr));
+  }, [store.waterEntries, selectedDate]);
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void loadWater();
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [loadWater]);
+  const totalMl = useMemo(
+    () => entries.reduce((acc, w) => acc + w.amountMl, 0),
+    [entries]
+  );
 
-  async function addWater(amountMl: number) {
-    if (!amountMl || amountMl <= 0) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await apiFetch("/api/water", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dateStr: selectedDate,
-          timeStr: getNowTimeStr(),
-          amountMl: Math.round(amountMl),
-        }),
-      });
-      await loadWater();
-      window.dispatchEvent(new CustomEvent("caloriepulse:data-updated"));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to add water");
-    } finally {
-      setSaving(false);
-    }
+  const history = useMemo(() => {
+    if (!selectedDate) return [];
+    const dates = getDateRangeList(selectedDate, 7);
+    return dates.map((d) => ({
+      dateStr: d,
+      label: d.slice(5),
+      amountMl: store.waterEntries
+        .filter((w) => w.dateStr === d)
+        .reduce((acc, w) => acc + w.amountMl, 0),
+    }));
+  }, [store.waterEntries, selectedDate]);
+
+  function handleAdd(amountMl: number) {
+    if (!amountMl || amountMl <= 0 || !selectedDate) return;
+    addWater({
+      dateStr: selectedDate,
+      timeStr: getNowTimeStr(),
+      amountMl: Math.round(amountMl),
+    });
   }
 
-  async function updateWaterTarget(e: React.FormEvent) {
+  function handleUpdateTarget(e: React.FormEvent) {
     e.preventDefault();
-    const val = Number(newTargetInput);
+    const val = Number(newTargetInput ?? waterTargetMl);
     if (!val || val < 500) return;
-    try {
-      await apiFetch("/api/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ waterTargetMl: Math.round(val) }),
-      });
-      await refreshAppState();
-      await loadWater();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update target");
-    }
+    updatePreferences({ waterTargetMl: Math.round(val) });
+    setNewTargetInput(null);
   }
 
-  async function deleteEntry(id: number) {
-    await apiFetch(`/api/water/${id}`, { method: "DELETE" }).catch(() => null);
-    await loadWater();
-    window.dispatchEvent(new CustomEvent("caloriepulse:data-updated"));
-  }
-
-  const pct = Math.min(100, Math.round((totalMl / Math.max(1, targetMl)) * 100));
+  const pct = Math.min(
+    100,
+    Math.round((totalMl / Math.max(1, waterTargetMl)) * 100)
+  );
 
   return (
     <div className="space-y-6">
@@ -122,12 +86,6 @@ export default function WaterPage() {
           Daily hydration tracker for {selectedDate}
         </p>
       </div>
-
-      {error && (
-        <div className="rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-          {error}
-        </div>
-      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <Card className="lg:col-span-6 glass-surface rounded-3xl">
@@ -144,7 +102,7 @@ export default function WaterPage() {
                   {totalMl} ml
                 </span>
                 <span className="text-sm text-muted-foreground tabular-nums">
-                  {pct}% of {targetMl} ml
+                  {pct}% of {waterTargetMl} ml
                 </span>
               </div>
               <div className="mt-3 h-3 w-full rounded-full bg-muted overflow-hidden">
@@ -165,8 +123,7 @@ export default function WaterPage() {
                     key={ml}
                     type="button"
                     variant="outline"
-                    disabled={saving}
-                    onClick={() => addWater(ml)}
+                    onClick={() => handleAdd(ml)}
                     className="h-11 rounded-xl font-medium tabular-nums"
                   >
                     +{ml}ml
@@ -188,8 +145,7 @@ export default function WaterPage() {
               </div>
               <Button
                 type="button"
-                disabled={saving}
-                onClick={() => addWater(Number(customMl))}
+                onClick={() => handleAdd(Number(customMl))}
                 className="h-9 rounded-xl gap-1.5 px-4"
               >
                 <Plus className="h-4 w-4" />
@@ -198,7 +154,7 @@ export default function WaterPage() {
             </div>
 
             <form
-              onSubmit={updateWaterTarget}
+              onSubmit={handleUpdateTarget}
               className="flex gap-2 items-end pt-3 border-t border-border"
             >
               <div className="flex-1 space-y-1">
@@ -207,7 +163,7 @@ export default function WaterPage() {
                   type="number"
                   min={500}
                   max={10000}
-                  value={newTargetInput}
+                  value={newTargetInput ?? String(waterTargetMl)}
                   onChange={(e) => setNewTargetInput(e.target.value)}
                 />
               </div>
@@ -271,7 +227,7 @@ export default function WaterPage() {
                     </span>
                     <button
                       type="button"
-                      onClick={() => deleteEntry(entry.id)}
+                      onClick={() => deleteWater(entry.id)}
                       className="p-1.5 text-muted-foreground hover:text-destructive rounded-lg"
                     >
                       <Trash2 className="h-3.5 w-3.5" />

@@ -12,7 +12,7 @@ export interface CompressedImageResult {
 
 /**
  * Compresses an uploaded or camera-captured image in the browser using Canvas
- * before sending it to the backend / AI provider.
+ * before sending it to the stateless AI Route Handler.
  */
 export async function compressImageFile(
   file: File,
@@ -118,70 +118,20 @@ export function formatReadableDate(dateStr: string, todayStr = ""): string {
   });
 }
 
-// Offline Manual Meal Queue (PWA offline resilience without caching private API payloads)
-const OFFLINE_QUEUE_KEY = "caloriepulse_offline_meals_v1";
-
-export interface OfflineQueuedMeal {
-  id: string;
-  queuedAt: string;
-  payload: Record<string, unknown>;
-}
-
-export function getOfflineMealQueue(): OfflineQueuedMeal[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(OFFLINE_QUEUE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-export function enqueueOfflineMeal(payload: Record<string, unknown>): OfflineQueuedMeal[] {
-  const queue = getOfflineMealQueue();
-  const next = [
-    ...queue,
-    {
-      id: `offline_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      queuedAt: new Date().toISOString(),
-      payload,
-    },
-  ];
-  window.localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(next));
-  window.dispatchEvent(new CustomEvent("caloriepulse:offline-queue"));
-  return next;
-}
-
-export async function flushOfflineMealQueue(): Promise<number> {
-  if (typeof window === "undefined" || !navigator.onLine) return 0;
-  const queue = getOfflineMealQueue();
-  if (queue.length === 0) return 0;
-
-  const remaining: OfflineQueuedMeal[] = [];
-  let synced = 0;
-
-  for (const entry of queue) {
-    try {
-      const res = await fetch("/api/meals", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(entry.payload),
-      });
-      if (res.ok) {
-        synced++;
-      } else {
-        remaining.push(entry);
-      }
-    } catch {
-      remaining.push(entry);
-    }
-  }
-
-  window.localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remaining));
-  window.dispatchEvent(new CustomEvent("caloriepulse:offline-queue"));
-  return synced;
+export function triggerTextDownload(
+  content: string,
+  filename: string,
+  mimeType: string
+): void {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }
 
 export async function apiFetch<T = unknown>(
@@ -190,12 +140,6 @@ export async function apiFetch<T = unknown>(
 ): Promise<T> {
   const res = await fetch(url, init);
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && data?.pinLocked) {
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent("caloriepulse:pin-required"));
-    }
-    throw new Error("PIN unlock required");
-  }
   if (!res.ok) {
     const err = new Error(data?.error || `Request failed (${res.status})`) as Error & {
       status?: number;

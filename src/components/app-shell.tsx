@@ -14,15 +14,12 @@ import {
   FileText,
   Flame,
   LayoutDashboard,
-  Lock,
   Menu,
   Moon,
   Settings,
   Sun,
-  WifiOff,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   Sheet,
   SheetContent,
@@ -31,10 +28,7 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { useApp } from "./app-context";
-import {
-  formatReadableDate,
-  shiftDateStr,
-} from "@/lib/client-utils";
+import { formatReadableDate, shiftDateStr } from "@/lib/client-utils";
 import { cn } from "@/lib/utils";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -44,20 +38,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     todayStr,
     setSelectedDate,
     theme,
-    setThemeLocal,
-    pinEnabled,
-    pinUnlocked,
-    setPinUnlockedState,
-    isOnline,
-    offlineQueueCount,
+    updatePreferences,
     t,
-    refreshAppState,
   } = useApp();
 
   const [moreOpen, setMoreOpen] = useState(false);
-  const [pinInput, setPinInput] = useState("");
-  const [pinError, setPinError] = useState<string | null>(null);
-  const [unlocking, setUnlocking] = useState(false);
 
   const navItems = [
     { href: "/", label: t.nav.dashboard, icon: LayoutDashboard },
@@ -73,90 +58,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const mobilePrimary = navItems.slice(0, 4);
   const mobileSecondary = navItems.slice(4);
 
-  async function toggleQuickTheme() {
+  function toggleQuickTheme() {
     const next = theme === "dark" ? "light" : "dark";
-    setThemeLocal(next);
-    await fetch("/api/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ theme: next }),
-    }).catch(() => null);
-  }
-
-  async function handleLockNow() {
-    await fetch("/api/auth/pin", { method: "DELETE" }).catch(() => null);
-    setPinUnlockedState(false);
-  }
-
-  async function handleUnlockSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setPinError(null);
-    setUnlocking(true);
-    try {
-      const res = await fetch("/api/auth/pin", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pin: pinInput }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setPinError(data?.error || "Incorrect PIN");
-        return;
-      }
-      setPinInput("");
-      setPinUnlockedState(true);
-      await refreshAppState();
-      window.dispatchEvent(new CustomEvent("caloriepulse:data-updated"));
-    } catch {
-      setPinError("Failed to verify PIN");
-    } finally {
-      setUnlocking(false);
-    }
+    updatePreferences({ theme: next });
   }
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-background text-foreground">
-      {/* PIN Lock Modal Overlay */}
-      {pinEnabled && !pinUnlocked && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/95 backdrop-blur-xl p-4">
-          <form
-            onSubmit={handleUnlockSubmit}
-            className="glass-surface w-full max-w-sm rounded-2xl p-6 space-y-4 text-center"
-          >
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/15 text-primary">
-              <Lock className="h-6 w-6" />
-            </div>
-            <div>
-              <h2 className="text-lg font-semibold">CaloriePulse Locked</h2>
-              <p className="text-sm text-muted-foreground mt-1">
-                Enter your local PIN to unlock nutrition data.
-              </p>
-            </div>
-            <Input
-              type="password"
-              inputMode="numeric"
-              pattern="\d{4,8}"
-              maxLength={8}
-              placeholder="Enter 4-8 digit PIN"
-              value={pinInput}
-              onChange={(e) => setPinInput(e.target.value)}
-              className="text-center text-lg tracking-widest h-12"
-              autoFocus
-            />
-            {pinError && (
-              <p className="text-xs text-destructive font-medium">{pinError}</p>
-            )}
-            <Button
-              type="submit"
-              disabled={unlocking || pinInput.length < 4}
-              className="w-full h-11 rounded-xl font-medium"
-            >
-              {unlocking ? "Unlocking..." : "Unlock"}
-            </Button>
-          </form>
-        </div>
-      )}
-
       {/* Desktop Glass Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-border bg-sidebar backdrop-blur-xl px-4 py-5 z-30">
         <div className="flex items-center gap-3 px-2 mb-6">
@@ -220,18 +128,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             )}
             <span>{theme === "dark" ? "Light" : "Dark"}</span>
           </Button>
-          {pinEnabled && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={handleLockNow}
-              className="gap-1.5 text-xs text-muted-foreground"
-              title="Lock app with PIN"
-            >
-              <Lock className="h-3.5 w-3.5" />
-              <span>Lock</span>
-            </Button>
-          )}
+          <span className="text-[10px] text-muted-foreground">
+            Browser Local
+          </span>
         </div>
       </aside>
 
@@ -317,17 +216,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
             </div>
           </div>
-
-          {(!isOnline || offlineQueueCount > 0) && (
-            <div className="mx-auto max-w-6xl mt-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-300 flex items-center justify-between gap-2">
-              <span className="flex items-center gap-2">
-                <WifiOff className="h-3.5 w-3.5 shrink-0" />
-                {!isOnline
-                  ? "Offline mode: manual food entries will queue locally and sync when reconnected."
-                  : `${offlineQueueCount} offline meal(s) queued — syncing when server responds.`}
-              </span>
-            </div>
-          )}
         </header>
 
         <main className="flex-1 mx-auto w-full max-w-6xl px-4 sm:px-6 py-5 sm:py-6">

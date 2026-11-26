@@ -18,7 +18,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "CaloriePulse — Personal Calorie & Nutrition Tracker",
   description:
-    "Local-first zero-cost personal calorie tracker with SQLite persistence, Gemini Free Tier & optional Ollama food recognition.",
+    "Database-free personal calorie tracker with browser storage, Gemini Free Tier & optional Ollama AI food recognition.",
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",

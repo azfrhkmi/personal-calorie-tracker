@@ -1,13 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
   Camera,
   Droplets,
   Plus,
+  RotateCcw,
   Scale,
+  Sparkles,
   Trash2,
   Utensils,
 } from "lucide-react";
@@ -24,61 +26,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useApp } from "@/components/app-context";
 import { CalorieRing } from "@/components/calorie-ring";
-import { ProfileForm, type ExistingProfileData } from "@/components/profile-form";
-import { apiFetch, getNowTimeStr } from "@/lib/client-utils";
+import { ProfileForm } from "@/components/profile-form";
+import { getNowTimeStr } from "@/lib/client-utils";
 import { kgToLb } from "@/lib/calculations";
-
-interface MealItemRow {
-  id: number;
-  foodName: string;
-  portionG: number;
-  calories: number;
-  proteinG: number;
-  carbsG: number;
-  fatG: number;
-  source: string;
-  isAiEstimate: boolean;
-}
-
-interface MealRow {
-  id: number;
-  dateStr: string;
-  category: "BREAKFAST" | "LUNCH" | "DINNER" | "SNACKS";
-  timeStr: string;
-  items: MealItemRow[];
-}
-
-interface DashboardResponse {
-  dateStr: string;
-  profile: ExistingProfileData | null;
-  settings: {
-    language: string;
-    theme: string;
-    waterTargetMl: number;
-    weightUnit: "kg" | "lb";
-    subtractExerciseCalories: boolean;
-  } | null;
-  aiStatus: {
-    activeProvider: string;
-    quotaExhausted: boolean;
-    geminiConfigured: boolean;
-  };
-  meals: MealRow[];
-  exerciseEntries: Array<{ id: number }>;
-  totals: {
-    calories: number;
-    proteinG: number;
-    carbsG: number;
-    fatG: number;
-    waterMl: number;
-    exerciseCalories: number;
-    exerciseMinutes: number;
-    baseTargetCalories: number | null;
-    effectiveTargetCalories: number | null;
-  };
-  currentWeight: number | null;
-  weeklyCalories: Array<{ dateStr: string; label: string; calories: number }>;
-}
+import { getDashboardSummaryForDate } from "@/lib/storage";
 
 const MEAL_CATEGORIES: Array<"BREAKFAST" | "LUNCH" | "DINNER" | "SNACKS"> = [
   "BREAKFAST",
@@ -98,7 +49,10 @@ function MacroBar({
   target: number | null;
   colorClass: string;
 }) {
-  const pct = target && target > 0 ? Math.min(100, Math.round((consumed / target) * 100)) : 0;
+  const pct =
+    target && target > 0
+      ? Math.min(100, Math.round((consumed / target) * 100))
+      : 0;
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between text-xs">
@@ -119,73 +73,29 @@ function MacroBar({
 }
 
 export default function DashboardPage() {
-  const { selectedDate, t, weightUnit, refreshAppState } = useApp();
-  const [data, setData] = useState<DashboardResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [waterAdding, setWaterAdding] = useState(false);
+  const {
+    store,
+    hydrated,
+    selectedDate,
+    t,
+    weightUnit,
+    waterTargetMl,
+    saveProfile,
+    addWater,
+    deleteMealItem,
+    clearDayMeals,
+  } = useApp();
 
-  const loadDashboard = useCallback(async () => {
-    if (!selectedDate) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const payload = await apiFetch<DashboardResponse>(
-        `/api/dashboard?date=${encodeURIComponent(selectedDate)}`,
-        { cache: "no-store" }
-      );
-      setData(payload);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load dashboard");
-    } finally {
-      setLoading(false);
+  const [showOnboarding, setShowOnboarding] = useState(false);
+
+  const summary = useMemo(() => {
+    if (!selectedDate) {
+      return getDashboardSummaryForDate(store, "2026-01-01");
     }
-  }, [selectedDate]);
+    return getDashboardSummaryForDate(store, selectedDate);
+  }, [store, selectedDate]);
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void loadDashboard();
-    }, 0);
-    const onUpdated = () => {
-      void loadDashboard();
-    };
-    window.addEventListener("caloriepulse:data-updated", onUpdated);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener("caloriepulse:data-updated", onUpdated);
-    };
-  }, [loadDashboard]);
-
-  async function handleQuickWater(amountMl: number) {
-    setWaterAdding(true);
-    try {
-      await apiFetch("/api/water", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dateStr: selectedDate,
-          timeStr: getNowTimeStr(),
-          amountMl,
-        }),
-      });
-      await loadDashboard();
-    } catch {
-      // handled silently
-    } finally {
-      setWaterAdding(false);
-    }
-  }
-
-  async function handleDeleteMealItem(itemId: number) {
-    try {
-      await apiFetch(`/api/meal-items/${itemId}`, { method: "DELETE" });
-      await loadDashboard();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete entry");
-    }
-  }
-
-  if (loading && !data) {
+  if (!hydrated || !selectedDate) {
     return (
       <div className="space-y-6 animate-pulse">
         <div className="h-44 rounded-2xl bg-muted/40" />
@@ -197,47 +107,12 @@ export default function DashboardPage() {
     );
   }
 
-  // Genuine onboarding empty state when no user profile exists yet
-  if (data && !data.profile) {
-    return (
-      <div className="space-y-6">
-        <div className="glass-surface rounded-3xl p-6 sm:p-8 space-y-6">
-          <div className="space-y-2 max-w-2xl">
-            <Badge className="bg-primary/15 text-primary border-primary/30">
-              First-Run Setup · SQLite Local Storage
-            </Badge>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">
-              {t.dashboard.onboardingTitle}
-            </h1>
-            <p className="text-sm sm:text-base text-muted-foreground">
-              {t.dashboard.onboardingSubtitle}
-            </p>
-          </div>
-          <ProfileForm
-            onSaved={async () => {
-              await refreshAppState();
-              await loadDashboard();
-            }}
-          />
-        </div>
-      </div>
-    );
-  }
-
-  const profile = data?.profile ?? null;
-  const totals = data?.totals ?? {
-    calories: 0,
-    proteinG: 0,
-    carbsG: 0,
-    fatG: 0,
-    waterMl: 0,
-    exerciseCalories: 0,
-    exerciseMinutes: 0,
-    baseTargetCalories: null,
-    effectiveTargetCalories: null,
-  };
-  const waterTargetMl = data?.settings?.waterTargetMl ?? 2500;
-  const waterPct = Math.min(100, Math.round((totals.waterMl / waterTargetMl) * 100));
+  const profile = store.profile;
+  const totals = summary.totals;
+  const waterPct = Math.min(
+    100,
+    Math.round((totals.waterMl / Math.max(1, waterTargetMl)) * 100)
+  );
 
   const formatWeight = (kg: number | null) => {
     if (kg === null) return "—";
@@ -253,10 +128,16 @@ export default function DashboardPage() {
             {t.dashboard.title}
           </h1>
           <p className="text-sm text-muted-foreground">
-            {profile?.name} · Goal:{" "}
-            <span className="capitalize font-medium text-foreground">
-              {profile?.objective}
-            </span>
+            {profile ? (
+              <>
+                {profile.name} · Goal:{" "}
+                <span className="capitalize font-medium text-foreground">
+                  {profile.objective}
+                </span>
+              </>
+            ) : (
+              "Browser-stored daily tracking · Set a calorie target below or start logging anytime"
+            )}
           </p>
         </div>
 
@@ -273,16 +154,60 @@ export default function DashboardPage() {
               <span>{t.dashboard.quickLog}</span>
             </Button>
           </Link>
+          {summary.meals.length > 0 && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => clearDayMeals(selectedDate)}
+              className="gap-1.5 rounded-xl h-10 text-muted-foreground hover:text-destructive"
+              title="Clear all food entries for this date"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Daily Reset</span>
+            </Button>
+          )}
         </div>
       </div>
 
-      {error && (
-        <div className="rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-          {error}
-        </div>
+      {/* Optional First-Run Target Setup Card (Non-blocking so dashboard empty state is immediately visible) */}
+      {!profile && (
+        <Card className="glass-surface rounded-3xl border-primary/25">
+          <CardContent className="p-5 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="h-4 w-4 text-primary" />
+                  <span className="font-semibold text-base">
+                    {t.dashboard.onboardingTitle}
+                  </span>
+                </div>
+                <p className="text-xs sm:text-sm text-muted-foreground">
+                  {t.dashboard.onboardingSubtitle}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant={showOnboarding ? "secondary" : "default"}
+                onClick={() => setShowOnboarding((v) => !v)}
+                className="rounded-xl shrink-0"
+              >
+                {showOnboarding ? "Hide Form" : t.dashboard.startOnboarding}
+              </Button>
+            </div>
+            {showOnboarding && (
+              <div className="pt-2 border-t border-border">
+                <ProfileForm
+                  onSaveProfile={saveProfile}
+                  onSaved={() => setShowOnboarding(false)}
+                />
+              </div>
+            )}
+          </CardContent>
+        </Card>
       )}
 
-      {data?.aiStatus?.quotaExhausted && (
+      {store.aiTelemetry.quotaExhausted && (
         <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs sm:text-sm text-amber-300 flex flex-wrap items-center justify-between gap-2">
           <span>
             {t.scanner.quotaReachedNotice}. {t.scanner.manualFallbackNotice}
@@ -314,7 +239,8 @@ export default function DashboardPage() {
                   {t.dashboard.consumed}
                 </div>
                 <div className="text-xl font-bold tabular-nums">
-                  {totals.calories} <span className="text-xs font-normal">kcal</span>
+                  {totals.calories}{" "}
+                  <span className="text-xs font-normal">kcal</span>
                 </div>
               </div>
               <div className="rounded-2xl bg-muted/45 px-4 py-3">
@@ -356,21 +282,37 @@ export default function DashboardPage() {
               colorClass="bg-amber-500"
             />
             <div className="pt-1 flex flex-wrap gap-2 text-xs text-muted-foreground">
-              <span>
-                BMR: <strong className="text-foreground tabular-nums">{profile?.bmr} kcal</strong>
-              </span>
-              <span>·</span>
-              <span>
-                TDEE: <strong className="text-foreground tabular-nums">{profile?.tdee} kcal</strong>
-              </span>
-              {data?.settings?.subtractExerciseCalories && totals.exerciseCalories > 0 && (
+              {profile ? (
                 <>
+                  <span>
+                    BMR:{" "}
+                    <strong className="text-foreground tabular-nums">
+                      {profile.bmr} kcal
+                    </strong>
+                  </span>
                   <span>·</span>
-                  <span className="text-primary">
-                    Includes +{totals.exerciseCalories} kcal exercise adjustment
+                  <span>
+                    TDEE:{" "}
+                    <strong className="text-foreground tabular-nums">
+                      {profile.tdee} kcal
+                    </strong>
                   </span>
                 </>
+              ) : (
+                <span>
+                  Set your profile in Settings to view personalized BMR, TDEE,
+                  and macro goals.
+                </span>
               )}
+              {store.preferences.subtractExerciseCalories &&
+                totals.exerciseCalories > 0 && (
+                  <>
+                    <span>·</span>
+                    <span className="text-primary">
+                      Includes +{totals.exerciseCalories} kcal exercise adjustment
+                    </span>
+                  </>
+                )}
             </div>
           </CardContent>
         </Card>
@@ -378,7 +320,6 @@ export default function DashboardPage() {
 
       {/* D: Water, Exercise, Current Weight, Weekly Overview */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Water Card */}
         <Card className="glass-surface rounded-3xl">
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
             <CardTitle className="text-sm font-medium flex items-center gap-2">
@@ -408,8 +349,13 @@ export default function DashboardPage() {
               <Button
                 size="sm"
                 variant="outline"
-                disabled={waterAdding}
-                onClick={() => handleQuickWater(250)}
+                onClick={() =>
+                  addWater({
+                    dateStr: selectedDate,
+                    timeStr: getNowTimeStr(),
+                    amountMl: 250,
+                  })
+                }
                 className="flex-1 rounded-xl text-xs h-8"
               >
                 +250ml
@@ -417,8 +363,13 @@ export default function DashboardPage() {
               <Button
                 size="sm"
                 variant="outline"
-                disabled={waterAdding}
-                onClick={() => handleQuickWater(500)}
+                onClick={() =>
+                  addWater({
+                    dateStr: selectedDate,
+                    timeStr: getNowTimeStr(),
+                    amountMl: 500,
+                  })
+                }
                 className="flex-1 rounded-xl text-xs h-8"
               >
                 +500ml
@@ -427,14 +378,16 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
 
-        {/* Exercise Summary */}
         <Card className="glass-surface rounded-3xl">
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
             <CardTitle className="text-sm font-medium flex items-center gap-2">
               <Activity className="h-4 w-4 text-primary" />
               <span>{t.dashboard.exerciseSummary}</span>
             </CardTitle>
-            <Link href="/exercise" className="text-xs text-primary hover:underline">
+            <Link
+              href="/exercise"
+              className="text-xs text-primary hover:underline"
+            >
               Log
             </Link>
           </CardHeader>
@@ -447,7 +400,7 @@ export default function DashboardPage() {
             </div>
             <p className="text-xs text-muted-foreground tabular-nums">
               {totals.exerciseMinutes} min active ·{" "}
-              {data?.exerciseEntries?.length ?? 0} session(s)
+              {summary.exerciseEntries.length} session(s)
             </p>
             <p className="text-[11px] text-muted-foreground pt-1">
               Kept separate from food target unless enabled in Settings.
@@ -455,20 +408,22 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
 
-        {/* Current Weight */}
         <Card className="glass-surface rounded-3xl">
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
             <CardTitle className="text-sm font-medium flex items-center gap-2">
               <Scale className="h-4 w-4 text-amber-400" />
               <span>{t.dashboard.currentWeight}</span>
             </CardTitle>
-            <Link href="/progress" className="text-xs text-amber-400 hover:underline">
+            <Link
+              href="/progress"
+              className="text-xs text-amber-400 hover:underline"
+            >
               Track
             </Link>
           </CardHeader>
           <CardContent className="space-y-1">
             <div className="text-2xl font-bold tabular-nums">
-              {formatWeight(data?.currentWeight ?? null)}
+              {formatWeight(summary.currentWeight)}
             </div>
             <p className="text-xs text-muted-foreground tabular-nums">
               Target: {formatWeight(profile?.targetWeightKg ?? null)}
@@ -479,19 +434,21 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
 
-        {/* Weekly Calorie Mini Chart */}
         <Card className="glass-surface rounded-3xl">
           <CardHeader className="pb-1 flex flex-row items-center justify-between">
             <CardTitle className="text-sm font-medium">
               {t.dashboard.weeklyOverview}
             </CardTitle>
-            <Link href="/reports" className="text-xs text-primary hover:underline">
+            <Link
+              href="/reports"
+              className="text-xs text-primary hover:underline"
+            >
               Report
             </Link>
           </CardHeader>
           <CardContent className="h-[104px] pt-1">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={data?.weeklyCalories || []}>
+              <BarChart data={summary.weeklyCalories}>
                 <XAxis
                   dataKey="label"
                   tick={{ fontSize: 10, fill: "var(--muted-foreground)" }}
@@ -519,7 +476,7 @@ export default function DashboardPage() {
         </Card>
       </div>
 
-      {/* C: Daily Meals by Category */}
+      {/* C: Daily Meals by Category (Clear empty states when no food logged) */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-semibold tracking-tight flex items-center gap-2">
@@ -535,11 +492,15 @@ export default function DashboardPage() {
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {MEAL_CATEGORIES.map((category) => {
-            const categoryMeals = (data?.meals || []).filter(
+            const categoryMeals = summary.meals.filter(
               (m) => m.category === category
             );
             const items = categoryMeals.flatMap((m) =>
-              m.items.map((item) => ({ ...item, timeStr: m.timeStr }))
+              m.items.map((item) => ({
+                ...item,
+                mealId: m.id,
+                timeStr: m.timeStr,
+              }))
             );
             const catCalories = Math.round(
               items.reduce((acc, i) => acc + i.calories, 0)
@@ -557,7 +518,11 @@ export default function DashboardPage() {
                     </p>
                   </div>
                   <Link href={`/diary?category=${category}`}>
-                    <Button size="sm" variant="secondary" className="rounded-xl h-8 gap-1">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="rounded-xl h-8 gap-1"
+                    >
                       <Plus className="h-3.5 w-3.5" />
                       <span>{t.common.add}</span>
                     </Button>
@@ -581,14 +546,17 @@ export default function DashboardPage() {
                                 {item.foodName}
                               </span>
                               {item.isAiEstimate && (
-                                <Badge variant="outline" className="text-[10px] py-0">
+                                <Badge
+                                  variant="outline"
+                                  className="text-[10px] py-0"
+                                >
                                   {t.common.aiEstimate}
                                 </Badge>
                               )}
                             </div>
                             <div className="text-xs text-muted-foreground tabular-nums">
-                              {item.portionG}g · P {item.proteinG}g · C {item.carbsG}g · F{" "}
-                              {item.fatG}g · {item.timeStr}
+                              {item.portionG}g · P {item.proteinG}g · C{" "}
+                              {item.carbsG}g · F {item.fatG}g · {item.timeStr}
                             </div>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
@@ -598,7 +566,9 @@ export default function DashboardPage() {
                             <button
                               type="button"
                               aria-label={`Delete ${item.foodName}`}
-                              onClick={() => handleDeleteMealItem(item.id)}
+                              onClick={() =>
+                                deleteMealItem(item.mealId, item.id)
+                              }
                               className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition"
                             >
                               <Trash2 className="h-3.5 w-3.5" />

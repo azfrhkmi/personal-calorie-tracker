@@ -1,242 +1,108 @@
-import { getLocalDateStr } from "../calculations";
-import { ensureDatabaseReady, prisma } from "../prisma";
 import {
   analyzeFoodImageWithGemini,
-  generateWeeklyInsightWithGemini,
   hasGeminiApiKey,
+  isBlockedPaidModel,
 } from "./gemini";
-import {
-  analyzeFoodImageWithOllama,
-  checkOllamaStatus,
-  generateWeeklyInsightWithOllama,
-} from "./ollama";
-import {
-  AIProviderError,
-  type AggregatedWeeklyStats,
-  type VisionAnalysisResult,
-  type WeeklyReportAIResult,
-} from "./types";
+import { analyzeFoodImageWithOllama } from "./ollama";
+import { AIProviderError, type VisionAnalysisResult } from "./types";
 
-async function recordRequestSuccess(provider: string) {
-  const today = getLocalDateStr();
-  const current = await prisma.aISettings.findUnique({ where: { id: 1 } });
-  const sameDay = current?.localRequestsDate === today;
-
-  await prisma.aISettings.update({
-    where: { id: 1 },
-    data: {
-      lastSuccessAt: new Date(),
-      lastError: null,
-      lastErrorCode: null,
-      ...(provider === "GEMINI"
-        ? {
-            quotaExhausted: false,
-            quotaExhaustedAt: null,
-            localRequestsToday: sameDay ? (current?.localRequestsToday ?? 0) + 1 : 1,
-            localRequestsDate: today,
-            localRequestsTotal: (current?.localRequestsTotal ?? 0) + 1,
-          }
-        : {
-            localRequestsToday: sameDay ? (current?.localRequestsToday ?? 0) + 1 : 1,
-            localRequestsDate: today,
-            localRequestsTotal: (current?.localRequestsTotal ?? 0) + 1,
-          }),
-    },
-  });
+export interface StatelessScanRequestOptions {
+  base64Image: string;
+  mimeType: string;
+  provider?: "GEMINI" | "OLLAMA" | "MANUAL";
+  geminiModel?: string;
+  ollamaEndpoint?: string;
+  ollamaModel?: string;
+  clientQuotaExhausted?: boolean;
 }
 
-async function recordRequestError(err: AIProviderError, provider: string) {
-  const today = getLocalDateStr();
-  const current = await prisma.aISettings.findUnique({ where: { id: 1 } });
-  const sameDay = current?.localRequestsDate === today;
-
-  await prisma.aISettings.update({
-    where: { id: 1 },
-    data: {
-      lastError: err.message,
-      lastErrorCode: err.code,
-      ...(err.isQuotaError && provider === "GEMINI"
-        ? {
-            quotaExhausted: true,
-            quotaExhaustedAt: new Date(),
-          }
-        : {}),
-      localRequestsToday: sameDay ? (current?.localRequestsToday ?? 0) + 1 : 1,
-      localRequestsDate: today,
-      localRequestsTotal: (current?.localRequestsTotal ?? 0) + 1,
-    },
-  });
-}
-
-export async function getAIStatusSummary() {
-  await ensureDatabaseReady();
-  const settings = await prisma.aISettings.findUniqueOrThrow({
-    where: { id: 1 },
-  });
-  const ollama = await checkOllamaStatus(
-    settings.ollamaEndpoint,
-    settings.ollamaModel
-  );
-  const today = getLocalDateStr();
-
+export function getServerAIConfigSummary() {
   return {
-    activeProvider: settings.activeProvider,
     geminiConfigured: hasGeminiApiKey(),
-    geminiModel: settings.geminiModel,
-    quotaExhausted: settings.quotaExhausted,
-    quotaExhaustedAt: settings.quotaExhaustedAt,
-    ollamaEndpoint: settings.ollamaEndpoint,
-    ollamaModel: settings.ollamaModel,
-    ollamaAvailable: ollama.available && ollama.modelInstalled,
-    ollamaServerReachable: ollama.available,
-    ollamaInstalledModels: ollama.installedModels,
-    ollamaError: ollama.error,
-    lastSuccessAt: settings.lastSuccessAt,
-    lastError: settings.lastError,
-    lastErrorCode: settings.lastErrorCode,
-    localRequestsToday:
-      settings.localRequestsDate === today ? settings.localRequestsToday : 0,
-    localRequestsTotal: settings.localRequestsTotal,
+    defaultGeminiModel:
+      process.env.GEMINI_MODEL?.trim() || "gemini-3.8-flash",
+    defaultOllamaEndpoint:
+      process.env.OLLAMA_BASE_URL?.trim() || "http://127.0.0.1:11434",
+    defaultOllamaModel:
+      process.env.OLLAMA_VISION_MODEL?.trim() || "llava",
     quotaNotice:
-      "Google does not expose a programmatic remaining-quota endpoint for Free Tier keys. Local counts track requests sent from this device only.",
+      "Stateless Free Tier mode: Google does not expose remaining-quota balances via API. Request counts and quota pauses are tracked locally in your browser.",
   };
 }
 
-export async function runVisionFoodAnalysis(params: {
-  base64Image: string;
-  mimeType: string;
-  overrideProvider?: "GEMINI" | "OLLAMA";
-}): Promise<VisionAnalysisResult> {
-  await ensureDatabaseReady();
-  const settings = await prisma.aISettings.findUniqueOrThrow({
-    where: { id: 1 },
-  });
-  const provider = params.overrideProvider || settings.activeProvider;
+/**
+ * Stateless AI vision runner (no SQLite, no disk writes).
+ * Enforces Zero-Cost Policy: Free Tier Gemini or optional user-hosted Ollama only.
+ */
+export async function runStatelessVisionFoodAnalysis(
+  opts: StatelessScanRequestOptions
+): Promise<VisionAnalysisResult> {
+  const provider = opts.provider || "GEMINI";
 
   if (provider === "MANUAL") {
     throw new AIProviderError(
       "MANUAL_MODE_ONLY",
-      "AI provider is set to Manual Entry. Switch to Gemini Free Tier or Ollama in Settings, or log foods manually.",
+      "AI provider is set to Manual Entry. Switch to Gemini Free Tier in Settings or log food manually.",
       400,
       false
     );
   }
 
   if (provider === "GEMINI") {
-    // STRICT FREE TIER GUARD: If quota was hit, stop immediately without auto-upgrading or retrying
-    if (settings.quotaExhausted) {
+    if (opts.clientQuotaExhausted) {
       throw new AIProviderError(
         "GEMINI_QUOTA_EXHAUSTED",
-        "Gemini free quota reached. Further Gemini requests are stopped to ensure zero charges. Use Manual Entry, switch to Ollama (if available), or reset status in Settings once your daily Free Tier quota resets.",
+        "Gemini free quota reached. AI requests are paused to ensure zero charges. Use Manual Entry or reset quota status in Settings once your Free Tier quota resets.",
         429,
         true
       );
     }
 
-    try {
-      const data = await analyzeFoodImageWithGemini({
-        model: settings.geminiModel,
-        base64Image: params.base64Image,
-        mimeType: params.mimeType,
-      });
-      await recordRequestSuccess("GEMINI");
-      return {
-        provider: "GEMINI",
-        model: settings.geminiModel,
-        data,
-      };
-    } catch (err) {
-      const aiErr =
-        err instanceof AIProviderError
-          ? err
-          : new AIProviderError("GEMINI_NETWORK_ERROR", String(err), 502, false);
-      await recordRequestError(aiErr, "GEMINI");
-      throw aiErr;
-    }
-  }
+    const model =
+      opts.geminiModel?.trim() ||
+      process.env.GEMINI_MODEL?.trim() ||
+      "gemini-3.8-flash";
 
-  // OLLAMA local provider
-  try {
-    const data = await analyzeFoodImageWithOllama({
-      endpoint: settings.ollamaEndpoint,
-      model: settings.ollamaModel,
-      base64Image: params.base64Image,
+    if (isBlockedPaidModel(model)) {
+      throw new AIProviderError(
+        "GEMINI_MODEL_UNAVAILABLE",
+        `Model "${model}" is blocked by the Zero Cost Policy. Select a Gemini Free Tier Flash or Flash-Lite model.`,
+        400,
+        false
+      );
+    }
+
+    const data = await analyzeFoodImageWithGemini({
+      model,
+      base64Image: opts.base64Image,
+      mimeType: opts.mimeType,
     });
-    await recordRequestSuccess("OLLAMA");
+
     return {
-      provider: "OLLAMA",
-      model: settings.ollamaModel,
+      provider: "GEMINI",
+      model,
       data,
     };
-  } catch (err) {
-    const aiErr =
-      err instanceof AIProviderError
-        ? err
-        : new AIProviderError("OLLAMA_UNAVAILABLE", String(err), 503, false);
-    await recordRequestError(aiErr, "OLLAMA");
-    throw aiErr;
   }
-}
 
-export async function runWeeklyReportInsights(
-  stats: AggregatedWeeklyStats,
-  overrideProvider?: "GEMINI" | "OLLAMA"
-): Promise<WeeklyReportAIResult> {
-  await ensureDatabaseReady();
-  const settings = await prisma.aISettings.findUniqueOrThrow({
-    where: { id: 1 },
+  const endpoint =
+    opts.ollamaEndpoint?.trim() ||
+    process.env.OLLAMA_BASE_URL?.trim() ||
+    "http://127.0.0.1:11434";
+  const model =
+    opts.ollamaModel?.trim() ||
+    process.env.OLLAMA_VISION_MODEL?.trim() ||
+    "llava";
+
+  const data = await analyzeFoodImageWithOllama({
+    endpoint,
+    model,
+    base64Image: opts.base64Image,
   });
-  const provider = overrideProvider || settings.activeProvider;
 
-  if (provider === "MANUAL") {
-    throw new AIProviderError(
-      "MANUAL_MODE_ONLY",
-      "AI is in Manual Mode; showing locally computed report.",
-      400,
-      false
-    );
-  }
-
-  if (provider === "GEMINI") {
-    if (settings.quotaExhausted) {
-      throw new AIProviderError(
-        "GEMINI_QUOTA_EXHAUSTED",
-        "Gemini free quota reached; showing local statistics report instead.",
-        429,
-        true
-      );
-    }
-    try {
-      const insights = await generateWeeklyInsightWithGemini({
-        model: settings.geminiModel,
-        stats,
-      });
-      await recordRequestSuccess("GEMINI");
-      return { provider: "GEMINI", model: settings.geminiModel, insights };
-    } catch (err) {
-      const aiErr =
-        err instanceof AIProviderError
-          ? err
-          : new AIProviderError("GEMINI_NETWORK_ERROR", String(err), 502, false);
-      await recordRequestError(aiErr, "GEMINI");
-      throw aiErr;
-    }
-  }
-
-  try {
-    const insights = await generateWeeklyInsightWithOllama({
-      endpoint: settings.ollamaEndpoint,
-      model: settings.ollamaModel,
-      stats,
-    });
-    await recordRequestSuccess("OLLAMA");
-    return { provider: "OLLAMA", model: settings.ollamaModel, insights };
-  } catch (err) {
-    const aiErr =
-      err instanceof AIProviderError
-        ? err
-        : new AIProviderError("OLLAMA_UNAVAILABLE", String(err), 503, false);
-    await recordRequestError(aiErr, "OLLAMA");
-    throw aiErr;
-  }
+  return {
+    provider: "OLLAMA",
+    model,
+    data,
+  };
 }

@@ -8,16 +8,8 @@ import {
   lbToKg,
 } from "../lib/calculations";
 import { resolveScannedFoodsAgainstCatalog } from "../lib/food-matcher";
-import { INITIAL_FOODS } from "../lib/seed-data";
-import {
-  createPinSessionToken,
-  hashPin,
-  isValidSafeFilename,
-  sanitizeErrorMessage,
-  verifyPin,
-  verifyPinSessionToken,
-} from "../lib/security";
-import type { Food } from "../generated/prisma/client";
+import { BUILTIN_FOODS } from "../lib/nutrition-catalog";
+import { sanitizeErrorMessage } from "../lib/security";
 
 describe("Nutrition & Fitness Calculations", () => {
   it("computes Mifflin-St Jeor BMR accurately for male, female, and unspecified", () => {
@@ -80,29 +72,8 @@ describe("Nutrition & Fitness Calculations", () => {
   });
 });
 
-describe("Food Catalog Matching & AI Estimate Labeling", () => {
-  const catalog: Food[] = INITIAL_FOODS.map((f, i) => ({
-    id: i + 1,
-    name: f.name,
-    localName: f.localName ?? null,
-    category: f.category,
-    servingName: f.servingName,
-    servingSizeG: f.servingSizeG,
-    caloriesPer100g: f.caloriesPer100g,
-    proteinPer100g: f.proteinPer100g,
-    carbsPer100g: f.carbsPer100g,
-    fatPer100g: f.fatPer100g,
-    fiberPer100g: f.fiberPer100g,
-    barcode: null,
-    source: f.source,
-    isVerified: f.isVerified,
-    isCustom: f.isCustom,
-    notes: f.notes ?? null,
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  }));
-
-  it("matches known local foods and uses local DB macros instead of AI fallback", () => {
+describe("Nutrition Reference Matching & AI Estimate Labeling", () => {
+  it("matches known foods in BUILTIN_FOODS and ignores AI fallback macros", () => {
     const resolved = resolveScannedFoodsAgainstCatalog(
       [
         {
@@ -126,7 +97,7 @@ describe("Food Catalog Matching & AI Estimate Labeling", () => {
           fallback_fat_per_100g: 0.5,
         },
       ],
-      catalog
+      BUILTIN_FOODS
     );
 
     expect(resolved[0].isAiEstimate).toBe(false);
@@ -143,22 +114,9 @@ describe("Food Catalog Matching & AI Estimate Labeling", () => {
 });
 
 describe("Security Helpers", () => {
-  it("hashes and verifies single-user PINs and session tokens", () => {
-    const hashed = hashPin("2468");
-    expect(verifyPin("2468", hashed)).toBe(true);
-    expect(verifyPin("0000", hashed)).toBe(false);
-
-    const token = createPinSessionToken(hashed);
-    expect(verifyPinSessionToken(token, hashed)).toBe(true);
-    expect(verifyPinSessionToken("bad.token", hashed)).toBe(false);
-  });
-
-  it("sanitizes API keys from error messages and prevents path traversal", () => {
+  it("sanitizes API keys from error messages", () => {
     const leaked = new Error("Failed with AIzaSyDummySecretKey123456789012345");
     expect(sanitizeErrorMessage(leaked)).not.toContain("AIzaSy");
     expect(sanitizeErrorMessage(leaked)).toContain("[REDACTED_API_KEY]");
-
-    expect(isValidSafeFilename("meal_123_abc.jpg")).toBe(true);
-    expect(isValidSafeFilename("../../.env.local")).toBe(false);
   });
 });

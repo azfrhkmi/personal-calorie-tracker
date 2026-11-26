@@ -26,16 +26,10 @@ import {
   getNowTimeStr,
 } from "@/lib/client-utils";
 import { calculateNutrientsForPortion, round1 } from "@/lib/calculations";
-import type { EnrichedScannedFood } from "@/lib/food-matcher";
-
-interface AIStatusInfo {
-  activeProvider: "GEMINI" | "OLLAMA" | "MANUAL";
-  geminiConfigured: boolean;
-  geminiModel: string;
-  quotaExhausted: boolean;
-  ollamaAvailable: boolean;
-  ollamaModel: string;
-}
+import {
+  findBestFoodMatch,
+  type EnrichedScannedFood,
+} from "@/lib/food-matcher";
 
 interface BarcodeProduct {
   name: string;
@@ -51,21 +45,27 @@ interface BarcodeProduct {
   barcode: string;
   source: string;
   isVerified: boolean;
-  existingFoodId: number | null;
+  existingFoodId: string | null;
 }
 
 export default function FoodScannerPage() {
-  const { selectedDate, t } = useApp();
+  const {
+    store,
+    selectedDate,
+    t,
+    catalogFoods,
+    addMeal,
+    addCustomFood,
+    recordAiOutcome,
+  } = useApp();
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
 
-  const [aiStatus, setAiStatus] = useState<AIStatusInfo | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [compressionInfo, setCompressionInfo] = useState<string | null>(null);
   const [compressing, setCompressing] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
-  const [saving, setSaving] = useState(false);
 
   const [mealCategory, setMealCategory] = useState<
     "BREAKFAST" | "LUNCH" | "DINNER" | "SNACKS"
@@ -73,7 +73,6 @@ export default function FoodScannerPage() {
   const [scanResultMeta, setScanResultMeta] = useState<{
     provider: string;
     model: string;
-    imagePath: string | null;
     notes: string;
     uncertaintyNotice: string;
   } | null>(null);
@@ -81,7 +80,6 @@ export default function FoodScannerPage() {
   const [scanError, setScanError] = useState<{
     message: string;
     isQuotaError?: boolean;
-    ollamaAvailable?: boolean;
   } | null>(null);
   const [savedSuccess, setSavedSuccess] = useState<string | null>(null);
 
@@ -96,18 +94,12 @@ export default function FoodScannerPage() {
   const [hasBarcodeDetector, setHasBarcodeDetector] = useState(false);
 
   useEffect(() => {
-    apiFetch<{ status: AIStatusInfo }>("/api/ai/settings")
-      .then((res) => {
-        setHasBarcodeDetector(
-          typeof window !== "undefined" && "BarcodeDetector" in window
-        );
-        setAiStatus(res.status);
-      })
-      .catch(() => {
-        setHasBarcodeDetector(
-          typeof window !== "undefined" && "BarcodeDetector" in window
-        );
-      });
+    const timer = setTimeout(() => {
+      setHasBarcodeDetector(
+        typeof window !== "undefined" && "BarcodeDetector" in window
+      );
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
@@ -147,12 +139,19 @@ export default function FoodScannerPage() {
     setScanError(null);
     setSavedSuccess(null);
 
+    const providerToUse = overrideProvider || store.preferences.activeProvider;
+
     try {
       const formData = new FormData();
       formData.append("image", selectedFile);
-      if (overrideProvider) {
-        formData.append("provider", overrideProvider);
-      }
+      formData.append("provider", providerToUse);
+      formData.append("geminiModel", store.preferences.geminiModel);
+      formData.append("ollamaEndpoint", store.preferences.ollamaEndpoint);
+      formData.append("ollamaModel", store.preferences.ollamaModel);
+      formData.append(
+        "quotaExhausted",
+        String(store.aiTelemetry.quotaExhausted)
+      );
 
       const res = await fetch("/api/ai/scan", {
         method: "POST",
@@ -161,30 +160,66 @@ export default function FoodScannerPage() {
       const data = await res.json();
 
       if (!res.ok) {
+        recordAiOutcome({
+          ok: false,
+          isQuotaError: Boolean(data?.isQuotaError),
+          errorMessage: data?.error || "AI recognition failed.",
+          errorCode: data?.code,
+          countRequest:
+            !(
+              providerToUse === "GEMINI" && store.aiTelemetry.quotaExhausted
+            ),
+        });
         setScanError({
           message: data?.error || "AI recognition failed.",
           isQuotaError: Boolean(data?.isQuotaError),
-          ollamaAvailable: Boolean(data?.ollamaAvailable),
         });
-        // Refresh AI status banner
-        apiFetch<{ status: AIStatusInfo }>("/api/ai/settings")
-          .then((r) => setAiStatus(r.status))
-          .catch(() => null);
         return;
       }
+
+      recordAiOutcome({ ok: true, countRequest: true });
+
+      // Also check user's browser-stored customFoods for any AI-estimated items
+      const itemsWithCustomMatches: EnrichedScannedFood[] = (
+        (data.items || []) as EnrichedScannedFood[]
+      ).map((item) => {
+        if (!item.isAiEstimate) return item;
+        const customMatch = findBestFoodMatch(
+          item.name,
+          undefined,
+          store.customFoods
+        );
+        if (!customMatch) return item;
+        const calc = calculateNutrientsForPortion(customMatch, item.portionG);
+        return {
+          ...item,
+          foodId: customMatch.id,
+          matchedFoodName: customMatch.name,
+          calories: calc.calories,
+          proteinG: calc.proteinG,
+          carbsG: calc.carbsG,
+          fatG: calc.fatG,
+          caloriesPer100g: customMatch.caloriesPer100g,
+          proteinPer100g: customMatch.proteinPer100g,
+          carbsPer100g: customMatch.carbsPer100g,
+          fatPer100g: customMatch.fatPer100g,
+          source: customMatch.source,
+          isAiEstimate: false,
+          isVerified: customMatch.isVerified,
+        };
+      });
 
       setScanResultMeta({
         provider: data.provider,
         model: data.model,
-        imagePath: data.imagePath,
         notes: data.notes,
         uncertaintyNotice: data.uncertaintyNotice,
       });
-      setScannedItems(data.items || []);
+      setScannedItems(itemsWithCustomMatches);
     } catch {
       setScanError({
         message:
-          "Network error reaching local server. You can log foods manually in Food Diary.",
+          "Network error reaching AI endpoint. You can log foods manually in Food Diary.",
       });
     } finally {
       setAnalyzing(false);
@@ -263,59 +298,44 @@ export default function FoodScannerPage() {
     setScannedItems((prev) => prev.filter((item) => item.tempId !== tempId));
   }
 
-  async function confirmAndSaveMeal() {
-    if (scannedItems.length === 0) return;
-    setSaving(true);
-    setScanError(null);
-    try {
-      await apiFetch("/api/meals", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dateStr: selectedDate,
-          category: mealCategory,
-          timeStr: getNowTimeStr(),
-          imagePath: scanResultMeta?.imagePath ?? null,
-          aiUsed: Boolean(scanResultMeta),
-          aiProvider:
-            scanResultMeta?.provider === "GEMINI" ||
-            scanResultMeta?.provider === "OLLAMA"
-              ? scanResultMeta.provider
-              : "MANUAL",
-          notes: scanResultMeta?.notes || null,
-          items: scannedItems.map((i) => ({
-            foodId: i.foodId,
-            foodName: i.name,
-            portionG: i.portionG,
-            quantityLabel: i.quantityLabel,
-            calories: i.calories,
-            proteinG: i.proteinG,
-            carbsG: i.carbsG,
-            fatG: i.fatG,
-            source: i.source,
-            isAiEstimate: i.isAiEstimate,
-            confidence: i.confidence,
-            cookingMethod: i.cookingMethod || null,
-            ingredients: i.possibleIngredients,
-          })),
-        }),
-      });
-      setSavedSuccess(
-        `Saved ${scannedItems.length} confirmed item(s) to ${t.meals[mealCategory]} for ${selectedDate}.`
-      );
-      setScannedItems([]);
-      setScanResultMeta(null);
-      setSelectedFile(null);
-      setPreviewUrl(null);
-      setCompressionInfo(null);
-      window.dispatchEvent(new CustomEvent("caloriepulse:data-updated"));
-    } catch (err) {
-      setScanError({
-        message: err instanceof Error ? err.message : "Failed to save meal",
-      });
-    } finally {
-      setSaving(false);
-    }
+  function confirmAndSaveMeal() {
+    if (scannedItems.length === 0 || !selectedDate) return;
+    addMeal({
+      dateStr: selectedDate,
+      category: mealCategory,
+      timeStr: getNowTimeStr(),
+      aiUsed: Boolean(scanResultMeta),
+      aiProvider:
+        scanResultMeta?.provider === "GEMINI" ||
+        scanResultMeta?.provider === "OLLAMA"
+          ? scanResultMeta.provider
+          : "MANUAL",
+      notes: scanResultMeta?.notes || null,
+      items: scannedItems.map((i) => ({
+        foodId: i.foodId,
+        foodName: i.name,
+        portionG: i.portionG,
+        quantityLabel: i.quantityLabel,
+        calories: i.calories,
+        proteinG: i.proteinG,
+        carbsG: i.carbsG,
+        fatG: i.fatG,
+        source: i.source,
+        isAiEstimate: i.isAiEstimate,
+        confidence: i.confidence,
+        cookingMethod: i.cookingMethod || null,
+        ingredients: i.possibleIngredients,
+      })),
+    });
+
+    setSavedSuccess(
+      `Saved ${scannedItems.length} confirmed item(s) to ${t.meals[mealCategory]} for ${selectedDate}.`
+    );
+    setScannedItems([]);
+    setScanResultMeta(null);
+    setSelectedFile(null);
+    setPreviewUrl(null);
+    setCompressionInfo(null);
   }
 
   async function handleBarcodeLookup(codeToSearch?: string) {
@@ -324,10 +344,34 @@ export default function FoodScannerPage() {
     setBarcodeLoading(true);
     setBarcodeMsg(null);
     setBarcodeProduct(null);
+
+    // Check browser customFoods first
+    const localCustom = catalogFoods.find((f) => f.barcode === code);
+    if (localCustom) {
+      setBarcodeProduct({
+        name: localCustom.name,
+        localName: localCustom.localName ?? null,
+        category: localCustom.category,
+        servingName: localCustom.servingName,
+        servingSizeG: localCustom.servingSizeG,
+        caloriesPer100g: localCustom.caloriesPer100g,
+        proteinPer100g: localCustom.proteinPer100g,
+        carbsPer100g: localCustom.carbsPer100g,
+        fatPer100g: localCustom.fatPer100g,
+        fiberPer100g: localCustom.fiberPer100g,
+        barcode: code,
+        source: localCustom.source,
+        isVerified: localCustom.isVerified,
+        existingFoodId: localCustom.id,
+      });
+      setBarcodePortionG(String(localCustom.servingSizeG || 100));
+      setBarcodeLoading(false);
+      return;
+    }
+
     try {
       const res = await apiFetch<{
         found: boolean;
-        sourceType: string;
         message?: string;
         product?: BarcodeProduct;
       }>(`/api/barcode?code=${encodeURIComponent(code)}`);
@@ -387,76 +431,60 @@ export default function FoodScannerPage() {
     }
   }
 
-  async function saveBarcodeProductToDbAndLog(alsoLogToDiary: boolean) {
+  function saveBarcodeProductToLocalAndLog(alsoLogToDiary: boolean) {
     if (!barcodeProduct) return;
-    setBarcodeMsg(null);
-    try {
-      let foodId = barcodeProduct.existingFoodId;
-      if (!foodId) {
-        const created = await apiFetch<{ food: { id: number } }>("/api/foods", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: barcodeProduct.name,
-            category: barcodeProduct.category || "Packaged",
-            servingName: barcodeProduct.servingName || "100g",
-            servingSizeG: barcodeProduct.servingSizeG || 100,
-            caloriesPer100g: barcodeProduct.caloriesPer100g,
-            proteinPer100g: barcodeProduct.proteinPer100g,
-            carbsPer100g: barcodeProduct.carbsPer100g,
-            fatPer100g: barcodeProduct.fatPer100g,
-            fiberPer100g: barcodeProduct.fiberPer100g || 0,
-            barcode: barcodeProduct.barcode,
-            source: barcodeProduct.source,
-            isVerified: false,
-            isCustom: true,
-          }),
-        });
-        foodId = created.food.id;
-        setBarcodeProduct((prev) =>
-          prev ? { ...prev, existingFoodId: foodId } : prev
-        );
-      }
-
-      if (alsoLogToDiary) {
-        const portion = Math.max(1, Number(barcodePortionG) || 100);
-        const calc = calculateNutrientsForPortion(barcodeProduct, portion);
-        await apiFetch("/api/meals", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            dateStr: selectedDate,
-            category: mealCategory,
-            timeStr: getNowTimeStr(),
-            aiUsed: false,
-            aiProvider: "MANUAL",
-            items: [
-              {
-                foodId,
-                foodName: barcodeProduct.name,
-                portionG: portion,
-                quantityLabel: `${portion}g`,
-                calories: calc.calories,
-                proteinG: calc.proteinG,
-                carbsG: calc.carbsG,
-                fatG: calc.fatG,
-                source: barcodeProduct.source,
-                isAiEstimate: false,
-              },
-            ],
-          }),
-        });
-        setBarcodeMsg(
-          `Saved product to local database and logged ${portion}g to ${t.meals[mealCategory]}.`
-        );
-        window.dispatchEvent(new CustomEvent("caloriepulse:data-updated"));
-      } else {
-        setBarcodeMsg("Product saved to your local SQLite food catalog.");
-      }
-    } catch (err) {
-      setBarcodeMsg(
-        err instanceof Error ? err.message : "Failed to save product"
+    let foodId = barcodeProduct.existingFoodId;
+    if (!foodId) {
+      const created = addCustomFood({
+        name: barcodeProduct.name,
+        localName: barcodeProduct.localName,
+        category: barcodeProduct.category || "Packaged",
+        servingName: barcodeProduct.servingName || "100g",
+        servingSizeG: barcodeProduct.servingSizeG || 100,
+        caloriesPer100g: barcodeProduct.caloriesPer100g,
+        proteinPer100g: barcodeProduct.proteinPer100g,
+        carbsPer100g: barcodeProduct.carbsPer100g,
+        fatPer100g: barcodeProduct.fatPer100g,
+        fiberPer100g: barcodeProduct.fiberPer100g || 0,
+        barcode: barcodeProduct.barcode,
+        source: barcodeProduct.source,
+        isVerified: false,
+      });
+      foodId = created.id;
+      setBarcodeProduct((prev) =>
+        prev ? { ...prev, existingFoodId: foodId } : prev
       );
+    }
+
+    if (alsoLogToDiary && selectedDate) {
+      const portion = Math.max(1, Number(barcodePortionG) || 100);
+      const calc = calculateNutrientsForPortion(barcodeProduct, portion);
+      addMeal({
+        dateStr: selectedDate,
+        category: mealCategory,
+        timeStr: getNowTimeStr(),
+        aiUsed: false,
+        aiProvider: "MANUAL",
+        items: [
+          {
+            foodId,
+            foodName: barcodeProduct.name,
+            portionG: portion,
+            quantityLabel: `${portion}g`,
+            calories: calc.calories,
+            proteinG: calc.proteinG,
+            carbsG: calc.carbsG,
+            fatG: calc.fatG,
+            source: barcodeProduct.source,
+            isAiEstimate: false,
+          },
+        ],
+      });
+      setBarcodeMsg(
+        `Saved product locally and logged ${portion}g to ${t.meals[mealCategory]}.`
+      );
+    } else {
+      setBarcodeMsg("Product saved to your browser food catalog.");
     }
   }
 
@@ -473,6 +501,8 @@ export default function FoodScannerPage() {
     scannedItems.reduce((acc, i) => acc + i.fatG, 0)
   );
 
+  const prefs = store.preferences;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -486,18 +516,18 @@ export default function FoodScannerPage() {
             <Cpu className="h-3.5 w-3.5 text-primary" />
             <span>
               Provider:{" "}
-              {aiStatus?.activeProvider === "GEMINI"
-                ? `Gemini Free (${aiStatus.geminiModel})`
-                : aiStatus?.activeProvider === "OLLAMA"
-                  ? `Ollama (${aiStatus.ollamaModel})`
+              {prefs.activeProvider === "GEMINI"
+                ? `Gemini Free (${prefs.geminiModel})`
+                : prefs.activeProvider === "OLLAMA"
+                  ? `Ollama (${prefs.ollamaModel})`
                   : "Manual Mode"}
             </span>
           </Badge>
         </div>
       </div>
 
-      {/* Zero-Cost & Quota Notices */}
-      {aiStatus?.quotaExhausted && (
+      {/* Quota Pause Notice */}
+      {store.aiTelemetry.quotaExhausted && (
         <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-2">
           <div className="flex items-center gap-2 font-semibold text-amber-300 text-sm">
             <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -513,16 +543,11 @@ export default function FoodScannerPage() {
                 Open Manual Food Diary
               </Button>
             </Link>
-            {aiStatus.ollamaAvailable && (
-              <Button
-                size="sm"
-                onClick={() => analyzeImage("OLLAMA")}
-                disabled={!selectedFile || analyzing}
-                className="rounded-xl"
-              >
-                Use Local Ollama ({aiStatus.ollamaModel})
+            <Link href="/settings">
+              <Button size="sm" variant="outline" className="rounded-xl">
+                AI Settings
               </Button>
-            )}
+            </Link>
           </div>
         </div>
       )}
@@ -547,10 +572,8 @@ export default function FoodScannerPage() {
         </TabsList>
 
         <TabsContent value="ai-photo" className="space-y-5">
-          {/* Capture / Upload Card */}
           <Card className="glass-surface rounded-3xl">
             <CardContent className="p-5 sm:p-6 space-y-4">
-              {/* Hidden inputs optimized for iPhone Safari camera & gallery */}
               <input
                 ref={cameraInputRef}
                 type="file"
@@ -587,6 +610,11 @@ export default function FoodScannerPage() {
                 </Button>
               </div>
 
+              <p className="text-[11px] text-muted-foreground text-center">
+                Photos are compressed in your browser and analyzed statelessly —
+                never stored on any server disk or database.
+              </p>
+
               {compressing && (
                 <p className="text-xs text-muted-foreground text-center">
                   {t.scanner.compressing}
@@ -609,13 +637,13 @@ export default function FoodScannerPage() {
                     </span>
 
                     <div className="flex flex-wrap gap-2">
-                      {aiStatus?.activeProvider !== "MANUAL" && (
+                      {prefs.activeProvider !== "MANUAL" && (
                         <Button
                           type="button"
                           disabled={
                             analyzing ||
-                            (aiStatus?.activeProvider === "GEMINI" &&
-                              aiStatus?.quotaExhausted)
+                            (prefs.activeProvider === "GEMINI" &&
+                              store.aiTelemetry.quotaExhausted)
                           }
                           onClick={() => analyzeImage()}
                           className="gap-2 rounded-xl h-10 px-5 font-semibold"
@@ -628,18 +656,6 @@ export default function FoodScannerPage() {
                           </span>
                         </Button>
                       )}
-                      {aiStatus?.ollamaAvailable &&
-                        aiStatus?.activeProvider !== "OLLAMA" && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            disabled={analyzing}
-                            onClick={() => analyzeImage("OLLAMA")}
-                            className="rounded-xl h-10"
-                          >
-                            Analyze with Ollama
-                          </Button>
-                        )}
                     </div>
                   </div>
                 </div>
@@ -657,35 +673,24 @@ export default function FoodScannerPage() {
                         Log Manually in Food Diary
                       </Button>
                     </Link>
-                    {scanError.ollamaAvailable && selectedFile && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => analyzeImage("OLLAMA")}
-                        className="rounded-xl"
-                      >
-                        Try Local Ollama Instead
-                      </Button>
-                    )}
                   </div>
                 </div>
               )}
             </CardContent>
           </Card>
 
-          {/* Review & Confirmation Panel */}
           {scannedItems.length > 0 && (
             <Card className="glass-surface rounded-3xl border-primary/30">
               <CardHeader className="pb-3">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                   <div>
                     <CardTitle className="text-lg font-semibold">
-                      Review & Confirm Detected Foods
+                      Review &amp; Confirm Detected Foods
                     </CardTitle>
                     <p className="text-xs text-muted-foreground mt-0.5">
-                      Matched items use your local nutrition database; unmatched
-                      items are marked as AI estimates. Nothing is saved until you
-                      confirm.
+                      Matched items use the nutrition reference dataset;
+                      unmatched items are clearly labeled as AI estimates. Nothing
+                      is saved until you confirm.
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -743,8 +748,10 @@ export default function FoodScannerPage() {
                               className="text-[10px]"
                             >
                               {item.isAiEstimate
-                                ? "AI Estimate"
-                                : `Matched: ${item.matchedFoodName}`}
+                                ? "AI Estimate (Unverified)"
+                                : item.isVerified
+                                  ? `Verified Ref: ${item.matchedFoodName}`
+                                  : `Approx Ref: ${item.matchedFoodName}`}
                             </Badge>
                             <Badge variant="outline" className="text-[10px]">
                               Confidence: {Math.round(item.confidence * 100)}%
@@ -881,19 +888,22 @@ export default function FoodScannerPage() {
                       <span>Add Missing Item</span>
                     </Button>
                     <span className="text-xs text-muted-foreground tabular-nums">
-                      Total: <strong className="text-foreground">{totalScanCals} kcal</strong> · P{" "}
-                      {totalScanProtein}g · C {totalScanCarbs}g · F {totalScanFat}g
+                      Total:{" "}
+                      <strong className="text-foreground">
+                        {totalScanCals} kcal
+                      </strong>{" "}
+                      · P {totalScanProtein}g · C {totalScanCarbs}g · F{" "}
+                      {totalScanFat}g
                     </span>
                   </div>
 
                   <Button
                     type="button"
-                    disabled={saving}
                     onClick={confirmAndSaveMeal}
                     className="h-11 px-5 rounded-xl font-semibold gap-2"
                   >
                     <CheckCircle2 className="h-4 w-4" />
-                    <span>{saving ? "Saving..." : t.scanner.confirmAndSave}</span>
+                    <span>{t.scanner.confirmAndSave}</span>
                   </Button>
                 </div>
               </CardContent>
@@ -901,7 +911,6 @@ export default function FoodScannerPage() {
           )}
         </TabsContent>
 
-        {/* Optional Barcode Lookup Tab */}
         <TabsContent value="barcode" className="space-y-4">
           <Card className="glass-surface rounded-3xl">
             <CardHeader>
@@ -909,14 +918,14 @@ export default function FoodScannerPage() {
                 Barcode Nutrition Lookup (Optional)
               </CardTitle>
               <p className="text-xs text-muted-foreground">
-                Checks your local SQLite database first, then queries Open Food
-                Facts public data when online.
+                Checks your saved foods first, then queries Open Food Facts
+                public data when online.
               </p>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="flex flex-col sm:flex-row gap-2">
                 <Input
-                  placeholder="Enter barcode (e.g. 9556001123456 or 3017624010701)"
+                  placeholder="Enter barcode (e.g. 3017624010701)"
                   value={barcodeInput}
                   onChange={(e) => setBarcodeInput(e.target.value)}
                   className="h-11"
@@ -1067,17 +1076,17 @@ export default function FoodScannerPage() {
                       <Button
                         type="button"
                         variant="outline"
-                        onClick={() => saveBarcodeProductToDbAndLog(false)}
+                        onClick={() => saveBarcodeProductToLocalAndLog(false)}
                         className="rounded-xl"
                       >
-                        Save to Local DB
+                        Save to Catalog
                       </Button>
                       <Button
                         type="button"
-                        onClick={() => saveBarcodeProductToDbAndLog(true)}
+                        onClick={() => saveBarcodeProductToLocalAndLog(true)}
                         className="rounded-xl"
                       >
-                        Save & Log to Diary
+                        Save &amp; Log to Diary
                       </Button>
                     </div>
                   </div>

@@ -1,40 +1,14 @@
-import { cookies } from "next/headers";
 import { unstable_rethrow } from "next/navigation";
 import { NextResponse } from "next/server";
 import type { ZodSchema } from "zod";
-import { ensureDatabaseReady, prisma } from "./prisma";
-import {
-  PIN_COOKIE_NAME,
-  sanitizeErrorMessage,
-  verifyPinSessionToken,
-} from "./security";
+import { sanitizeErrorMessage } from "./security";
 
 export function jsonError(
   message: string,
   status = 400,
   extra?: Record<string, unknown>
 ) {
-  return NextResponse.json(
-    { error: message, ...extra },
-    { status }
-  );
-}
-
-export async function requirePinUnlocked(): Promise<NextResponse | null> {
-  await ensureDatabaseReady();
-  const settings = await prisma.appSettings.findUnique({ where: { id: 1 } });
-  if (!settings?.pinEnabled || !settings.pinHash) {
-    return null;
-  }
-  const cookieStore = await cookies();
-  const token = cookieStore.get(PIN_COOKIE_NAME)?.value;
-  if (!verifyPinSessionToken(token, settings.pinHash)) {
-    return NextResponse.json(
-      { error: "PIN unlock required", pinLocked: true },
-      { status: 401 }
-    );
-  }
-  return null;
+  return NextResponse.json({ error: message, ...extra }, { status });
 }
 
 export async function parseJsonBody<T>(
@@ -56,11 +30,9 @@ export async function parseJsonBody<T>(
     const firstIssue = parsed.error.issues[0];
     return {
       ok: false,
-      response: jsonError(
-        firstIssue?.message || "Validation failed",
-        400,
-        { issues: parsed.error.issues }
-      ),
+      response: jsonError(firstIssue?.message || "Validation failed", 400, {
+        issues: parsed.error.issues,
+      }),
     };
   }
   return { ok: true, data: parsed.data };

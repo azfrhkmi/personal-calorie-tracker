@@ -1,49 +1,53 @@
 import { NextResponse } from "next/server";
 import { resolveScannedFoodsAgainstCatalog } from "@/lib/food-matcher";
-import { ensureDatabaseReady, prisma } from "@/lib/prisma";
-import {
-  getAIStatusSummary,
-  runVisionFoodAnalysis,
-} from "@/lib/ai/provider";
+import { BUILTIN_FOODS } from "@/lib/nutrition-catalog";
+import { runStatelessVisionFoodAnalysis } from "@/lib/ai/provider";
 import { AIProviderError } from "@/lib/ai/types";
-import {
-  handleUnexpectedError,
-  jsonError,
-  requirePinUnlocked,
-} from "@/lib/api-helpers";
-import {
-  ALLOWED_IMAGE_MIME_TYPES,
-  MAX_IMAGE_BYTES,
-  saveUploadedImage,
-} from "@/lib/security";
+import { handleUnexpectedError, jsonError } from "@/lib/api-helpers";
+import { ALLOWED_IMAGE_MIME_TYPES, MAX_IMAGE_BYTES } from "@/lib/security";
 
 export const UNCERTAINTY_NOTICE =
   "AI food recognition provides estimates. Actual calories may differ depending on portion size, ingredients, cooking oil and preparation methods.";
 
 export async function POST(request: Request) {
   try {
-    const pinBlock = await requirePinUnlocked();
-    if (pinBlock) return pinBlock;
-
-    await ensureDatabaseReady();
     const contentType = request.headers.get("content-type") || "";
 
     let imageBuffer: Buffer | null = null;
     let mimeType = "image/jpeg";
-    let overrideProvider: "GEMINI" | "OLLAMA" | undefined;
-    let saveLocalImage = true;
+    let provider: "GEMINI" | "OLLAMA" | "MANUAL" | undefined;
+    let geminiModel: string | undefined;
+    let ollamaEndpoint: string | undefined;
+    let ollamaModel: string | undefined;
+    let clientQuotaExhausted = false;
 
     if (contentType.includes("multipart/form-data")) {
       const formData = await request.formData();
       const file = formData.get("image");
       const providerField = formData.get("provider");
-      const saveField = formData.get("saveImage");
+      const modelField = formData.get("geminiModel");
+      const ollamaUrlField = formData.get("ollamaEndpoint");
+      const ollamaModelField = formData.get("ollamaModel");
+      const quotaField = formData.get("quotaExhausted");
 
-      if (providerField === "GEMINI" || providerField === "OLLAMA") {
-        overrideProvider = providerField;
+      if (
+        providerField === "GEMINI" ||
+        providerField === "OLLAMA" ||
+        providerField === "MANUAL"
+      ) {
+        provider = providerField;
       }
-      if (saveField === "false") {
-        saveLocalImage = false;
+      if (typeof modelField === "string" && modelField.trim()) {
+        geminiModel = modelField.trim();
+      }
+      if (typeof ollamaUrlField === "string" && ollamaUrlField.trim()) {
+        ollamaEndpoint = ollamaUrlField.trim();
+      }
+      if (typeof ollamaModelField === "string" && ollamaModelField.trim()) {
+        ollamaModel = ollamaModelField.trim();
+      }
+      if (quotaField === "true") {
+        clientQuotaExhausted = true;
       }
 
       if (!(file instanceof File)) {
@@ -71,8 +75,11 @@ export async function POST(request: Request) {
       const body = (await request.json().catch(() => null)) as {
         base64Image?: string;
         mimeType?: string;
-        provider?: "GEMINI" | "OLLAMA";
-        saveImage?: boolean;
+        provider?: "GEMINI" | "OLLAMA" | "MANUAL";
+        geminiModel?: string;
+        ollamaEndpoint?: string;
+        ollamaModel?: string;
+        quotaExhausted?: boolean;
       } | null;
 
       if (!body?.base64Image) {
@@ -98,52 +105,51 @@ export async function POST(request: Request) {
         );
       }
 
-      if (body.provider === "GEMINI" || body.provider === "OLLAMA") {
-        overrideProvider = body.provider;
+      if (
+        body.provider === "GEMINI" ||
+        body.provider === "OLLAMA" ||
+        body.provider === "MANUAL"
+      ) {
+        provider = body.provider;
       }
-      if (body.saveImage === false) {
-        saveLocalImage = false;
-      }
+      geminiModel = body.geminiModel;
+      ollamaEndpoint = body.ollamaEndpoint;
+      ollamaModel = body.ollamaModel;
+      clientQuotaExhausted = Boolean(body.quotaExhausted);
     }
-
-    const imagePath = saveLocalImage
-      ? await saveUploadedImage(imageBuffer, mimeType)
-      : null;
 
     const base64Image = imageBuffer.toString("base64");
 
     try {
-      const aiResult = await runVisionFoodAnalysis({
+      const aiResult = await runStatelessVisionFoodAnalysis({
         base64Image,
         mimeType,
-        overrideProvider,
+        provider,
+        geminiModel,
+        ollamaEndpoint,
+        ollamaModel,
+        clientQuotaExhausted,
       });
 
-      const foods = await prisma.food.findMany();
       const enrichedItems = resolveScannedFoodsAgainstCatalog(
         aiResult.data.foods,
-        foods
+        BUILTIN_FOODS
       );
 
       return NextResponse.json({
         provider: aiResult.provider,
         model: aiResult.model,
-        imagePath,
         notes: aiResult.data.notes,
         items: enrichedItems,
         uncertaintyNotice: UNCERTAINTY_NOTICE,
       });
     } catch (err) {
       if (err instanceof AIProviderError) {
-        const statusSummary = await getAIStatusSummary();
         return NextResponse.json(
           {
             error: err.message,
             code: err.code,
             isQuotaError: err.isQuotaError,
-            imagePath,
-            ollamaAvailable: statusSummary.ollamaAvailable,
-            ollamaModel: statusSummary.ollamaModel,
           },
           { status: err.httpStatus }
         );

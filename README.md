@@ -1,169 +1,106 @@
-# CaloriePulse — Personal Calorie Tracker (Zero Cost AI Edition)
+# CaloriePulse — Personal Calorie Tracker (Database-Free Vercel Edition)
 
-A local-first, privacy-focused personal calorie, macronutrient, body progress, exercise, and hydration tracking web application built with **Next.js (App Router)**, **TypeScript**, **Tailwind CSS**, **shadcn/ui**, **Prisma ORM**, and **SQLite**.
+A fast, zero-cost, database-free personal calorie, macronutrient, body progress, exercise, and hydration tracking web application built with **Next.js (App Router)**, **TypeScript**, **Tailwind CSS v4**, **shadcn/ui**, **Recharts**, **Google Gemini API Free Tier**, and browser **`localStorage`**.
 
-Designed to run on a Windows laptop and be used seamlessly from an iPhone on the same home Wi-Fi network — with **zero cloud database dependencies** and **zero mandatory API charges**.
-
----
-
-## Core Zero-Cost AI Policy
-
-1. **Free Tier Only**: Uses Google Gemini API Free Tier (`@google/genai`) exclusively. Never enable Google Cloud Billing on your API project if you want guaranteed `$0` operation.
-2. **No Paid Fallbacks**: The app explicitly blocks known paid-only models (`pro`, `ultra`, `argon`, `carbon`, etc.) and never automatically upgrades or falls back to a paid provider.
-3. **Quota Safeguard**: When Gemini returns HTTP `429` / `RESOURCE_EXHAUSTED`, the server persists a quota pause flag in SQLite, stops further Gemini calls, displays `"Gemini free quota reached"`, and keeps manual tracking, the local nutrition database, weight, exercise, water, and reports 100% operational.
-4. **Optional Local AI (Ollama)**: Supports local vision models (such as `llava`) through a local Ollama server. Ollama is completely optional and never required to start or use the app.
-5. **Nutrition Truthfulness**: AI is used for visual food identification and rough portion weight estimation. Nutritional values are computed from the local SQLite food database (`Nutrient = Per100g × PortionG / 100`) whenever matched; unmatched foods are clearly labeled as AI estimates and always require user review & confirmation before saving.
+Designed for **one-click deployment on Vercel** with zero database setup, zero database hosting subscriptions, and zero mandatory API charges.
 
 ---
 
-## Tech Stack
+## Architecture Overview
 
-- **Frontend**: Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4, shadcn/ui, Lucide Icons, Recharts
-- **Backend**: Next.js Route Handlers, Zod v4 validation
-- **Database**: SQLite (`prisma/dev.db`) via Prisma 7 + `@prisma/adapter-better-sqlite3`
-- **AI Providers**: `@google/genai` (Gemini Free Tier) + Optional local Ollama Vision adapter
-- **PWA**: Web App Manifest (`src/app/manifest.ts`), icons, and safe shell-only Service Worker (`public/sw.js`) with offline manual meal queuing
-
----
-
-## Prerequisites
-
-- **Node.js 20+** (tested on Node.js v24.22.1 on Windows)
-- **npm** (use `npm.cmd` / `npx.cmd` in Windows PowerShell if script execution policy blocks `.ps1` wrappers)
-- Optional: Free Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey)
-- Optional: [Ollama](https://ollama.com/) installed locally for offline vision recognition
+- **Stateless Serverless Backend (Vercel Compatible)**:
+  - `POST /api/ai/scan`: Receives compressed meal images, calls **Google Gemini API Free Tier** server-side (`GEMINI_API_KEY`), resolves recognized dishes against the bundled nutrition reference dataset (`src/lib/nutrition-catalog.ts`), and returns structured estimates. Photos are never saved to server disk.
+  - `GET / POST /api/ai/settings`: Checks server Gemini key configuration and runs connection tests / Free Tier model discovery.
+  - `GET /api/barcode`: Checks built-in food references and queries Open Food Facts public v2 API when online.
+  - `GET /api/health`: Stateless health check endpoint.
+- **Client-Side `localStorage` Persistence**:
+  - Daily food entries, meal categories (`BREAKFAST`, `LUNCH`, `DINNER`, `SNACKS`), food portions, calories, macros, daily targets, preferences, custom foods, weight, exercise, and hydration are stored privately in the user's browser `localStorage`.
+  - Records are grouped by local calendar date (`YYYY-MM-DD`), persist across refreshes, and never leave the browser for Gemini AI calls (`localStorage` records are never sent to Gemini).
+  - Supports **Daily Reset**, **Clear History**, **JSON Export / Import**, and **CSV Export**.
 
 ---
 
-## Installation & Setup
+## Zero-Cost AI Policy (Non-Negotiable)
 
-1. **Clone the repository and install dependencies**:
+1. **Free Tier Only**: Uses `@google/genai` with Google AI Studio Free Tier keys. Never enable Google Cloud Billing on your API project if you want guaranteed `$0` operation.
+2. **Paid Models Blocked**: Paid flagship models (`pro`, `ultra`, `argon`, `carbon`, `imagen`, `veo`) are explicitly blocked server-side (`isBlockedPaidModel`).
+3. **No Paid Fallbacks**: Never switches automatically to paid tiers or external paid services.
+4. **Quota Exhaustion Safeguard**: On HTTP `429` / `RESOURCE_EXHAUSTED`, AI requests stop immediately, display `"Gemini free quota reached"`, and keep manual food logging and all tracking features 100% operational.
+5. **No Secrets in Browser**: `GEMINI_API_KEY` is stored exclusively in `.env.local` (local dev) or Vercel Environment Variables (production) — never in `localStorage` or browser bundles.
+
+---
+
+## Deploying to Vercel (Recommended)
+
+### Option A: Vercel Dashboard (GitHub Import)
+1. Push this repository to GitHub (or import `https://github.com/azfrhkmi/personal-calorie-tracker`).
+2. Go to [vercel.com/new](https://vercel.com/new) and import the repository.
+3. Under **Environment Variables**, add:
+   - `GEMINI_API_KEY` = your free key from [Google AI Studio](https://aistudio.google.com/apikey) (leave Cloud Billing disabled).
+   - `GEMINI_MODEL` = `gemini-3.8-flash` *(optional; defaults to `gemini-3.8-flash`)*.
+4. Click **Deploy**. No database integrations, Postgres/SQLite plugins, or migrations are needed.
+
+### Option B: Vercel CLI
+```bash
+npm i -g vercel
+vercel
+vercel env add GEMINI_API_KEY
+vercel --prod
+```
+
+---
+
+## Running Locally (Windows / macOS / Linux)
+
+1. **Install dependencies**:
    ```bash
-   git clone https://github.com/azfrhkmi/personal-calorie-tracker.git
-   cd personal-calorie-tracker
    npm install
    ```
-   *(If npm 11+ prompts for install-script approval for native SQLite / Prisma engines, run:)*
-   ```bash
-   npm install-scripts approve better-sqlite3 @prisma/engines prisma protobufjs esbuild
-   ```
+   *(In Windows PowerShell if execution policy blocks `npm.ps1`, use `npm.cmd`.)*
 
 2. **Configure environment variables**:
-   Copy `.env.example` to `.env.local` (and `.env` for Prisma CLI):
-   ```powershell
-   Copy-Item .env.example .env.local
-   Copy-Item .env.example .env
-   ```
-   Edit `.env.local` and optionally add your free Gemini API key:
-   ```env
-   DATABASE_URL="file:./prisma/dev.db"
-   GEMINI_API_KEY="your_free_key_from_aistudio"
-   GEMINI_MODEL="gemini-3.8-flash"
-   OLLAMA_BASE_URL="http://127.0.0.1:11434"
-   OLLAMA_VISION_MODEL="llava"
-   ```
-   > Never commit `.env` or `.env.local`. API keys are never stored in SQLite, localStorage, or frontend bundles.
-
-3. **Run SQLite migrations & generate Prisma Client**:
    ```bash
-   npx prisma generate
-   npx prisma migrate deploy
-   npm run db:seed
+   cp .env.example .env.local
    ```
-   *(For schema edits during development, use `npm run db:migrate`.)*
+   *(PowerShell: `Copy-Item .env.example .env.local`)*
+   Add your optional free `GEMINI_API_KEY` to `.env.local`. Leaving it blank still allows full manual calorie tracking.
 
----
+3. **Start development server**:
+   ```bash
+   npm run dev
+   ```
+   Open `http://localhost:3000`.
 
-## Running Locally (Windows Laptop)
-
-Start on `localhost`:
-```bash
-npm run dev
-```
-Open `http://localhost:3000`.
-
-For a production build locally:
-```bash
-npm run build
-npm run start
-```
-
----
-
-## Accessing from iPhone on the Same Wi-Fi (LAN)
-
-All devices share the **single SQLite database** stored on your Windows laptop.
-
-1. **Start Next.js bound to `0.0.0.0`**:
+4. **Access from iPhone on the same Wi-Fi (optional local testing)**:
    ```bash
    npm run dev:lan
    ```
-   *(Or `npm run start:lan` after `npm run build`.)*
-
-2. **Find your laptop's IPv4 address**:
-   In Windows PowerShell or Command Prompt:
-   ```powershell
-   ipconfig
-   ```
-   Look under your Wi-Fi adapter (`Wireless LAN adapter Wi-Fi`) for **IPv4 Address**, e.g. `192.168.0.7`.
-
-3. **Allow Port `3000` in Windows Defender Firewall (Private Network Only)**:
-   Open PowerShell as Administrator and run:
-   ```powershell
-   New-NetFirewallRule -DisplayName "CaloriePulse Next.js LAN" -Direction Inbound -Protocol TCP -LocalPort 3000 -Action Allow -Profile Private
-   ```
-   > Do **not** expose port `3000` on Public networks or forward it on your router. Optionally enable **Single-User PIN Protection** inside **Settings** before accessing over Wi-Fi.
-
-4. **Open on iPhone Safari**:
-   Ensure your iPhone is on the same Wi-Fi network and visit:
-   ```text
-   http://192.168.0.7:3000
-   ```
-   *(Replace `192.168.0.7` with your laptop's IPv4 address.)*
-   - Tap Safari's **Share** button → **Add to Home Screen** to install as a full-screen app.
-   - In **Food Scanner**, tap **Take Photo** (`capture="environment"`) or **Choose Photo** — standard file capture works cleanly over local HTTP without requiring HTTPS camera stream permissions.
+   Find your laptop's IPv4 via `ipconfig` (Windows) and open `http://<your-ipv4>:3000` in iPhone Safari. Allow TCP port `3000` on Private Wi-Fi in Windows Defender Firewall if needed.
+   > Note: In database-free mode, each device stores its own daily logs inside its own browser `localStorage`; use **Settings → Export JSON Backup** / **Import JSON Backup** to transfer records across devices.
 
 ---
 
-## Getting a Free Gemini API Key (Zero Cost)
+## Getting a Free Gemini API Key
 
-1. Sign in to [Google AI Studio](https://aistudio.google.com/apikey) with a Google account.
-2. Click **Create API Key** in a project that has **no Cloud Billing account linked**.
-3. Paste the key into `.env.local` as `GEMINI_API_KEY=...` and restart the server.
-4. Go to **Settings → AI Food Recognition Settings** and click **Test Gemini Connection** or **Discover Gemini Models**.
-5. Verified Free Tier Flash vision models include `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, and `gemini-2.5-flash-lite`.
-
----
-
-## Optional: Enabling Local Ollama Vision AI
-
-1. Install [Ollama](https://ollama.com/) on your Windows laptop.
-2. Pull a vision model manually (the web app never auto-downloads models):
-   ```bash
-   ollama pull llava
-   ```
-3. Ensure Ollama is running (`http://127.0.0.1:11434`).
-4. In **Settings → AI Food Recognition Settings**, select **Ollama Local AI** and click **Test Ollama Connection**.
+1. Open [Google AI Studio API Keys](https://aistudio.google.com/apikey).
+2. Create an API key inside a project with **no Google Cloud Billing linked**.
+3. Set `GEMINI_API_KEY` in `.env.local` (locally) or in **Vercel → Project Settings → Environment Variables**.
+4. Open **Settings → AI Food Recognition Settings** and click **Test Gemini Connection**.
 
 ---
 
 ## Testing & Verification
 
-Run the automated unit & API integration tests:
 ```bash
-npm test
-```
-
-Run ESLint and production build checks:
-```bash
-npm run lint
-npm run build
+npm test          # Vitest unit, storage, AI safeguard & component tests
+npm run lint      # ESLint checks
+npm run build     # Next.js production build & TypeScript verification
 ```
 
 ---
 
 ## Known Limitations
 
-- **Free Tier Quota Limits**: Google does not expose an API endpoint for exact remaining Free Tier RPM/RPD quota; the app tracks local request counts on your device and pauses on `429 RESOURCE_EXHAUSTED` until you manually reset or switch to Manual / Ollama.
-- **PWA / Browser APIs over Local HTTP**: iPhone Safari requires HTTPS for live `getUserMedia` video streams and Service Worker offline caching on non-localhost origins. Standard file-input camera capture (`<input type="file" capture="environment">`) and manual barcode fallback work over local HTTP LAN URLs.
-- **Nutrition Estimates**: Standard whole foods reference USDA FoodData Central public values; Malaysian cooked dishes are marked as editable approximate references because cooking oil, coconut milk (*santan*), and serving sizes vary widely. Always review AI estimates before confirming.
+- **Device-Local Persistence**: Because there is no remote database, records live inside each browser's `localStorage`. Clearing browser site data removes logs unless exported via JSON backup first.
+- **Ollama Local-Only**: Optional Ollama integration targets local endpoints (`127.0.0.1:11434`) and is intended for local development only, not Vercel cloud deployments.
+- **Nutrition Approximations**: Standard whole foods reference USDA FoodData Central per-100g values; Malaysian cooked dishes are marked as approximate editable references because oil, coconut milk (*santan*), and portion sizes vary.

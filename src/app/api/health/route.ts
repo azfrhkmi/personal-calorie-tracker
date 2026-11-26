@@ -1,48 +1,15 @@
-import os from "node:os";
-import { cookies } from "next/headers";
-import { connection, NextResponse } from "next/server";
-import { ensureDatabaseReady, prisma } from "@/lib/prisma";
-import { PIN_COOKIE_NAME, verifyPinSessionToken } from "@/lib/security";
+import { NextResponse } from "next/server";
 import { hasGeminiApiKey } from "@/lib/ai/gemini";
+import { BUILTIN_FOODS } from "@/lib/nutrition-catalog";
 
-function getLanAddresses(): string[] {
-  const ips: string[] = [];
-  const interfaces = os.networkInterfaces();
-  for (const entries of Object.values(interfaces)) {
-    if (!entries) continue;
-    for (const entry of entries) {
-      if (entry.family === "IPv4" && !entry.internal) {
-        ips.push(entry.address);
-      }
-    }
-  }
-  return ips;
-}
-
-export async function GET() {
-  await connection();
-  await ensureDatabaseReady();
-  const [profile, foodCount, appSettings] = await Promise.all([
-    prisma.userProfile.findUnique({ where: { id: 1 } }),
-    prisma.food.count(),
-    prisma.appSettings.findUnique({ where: { id: 1 } }),
-  ]);
-
-  let pinUnlocked = true;
-  if (appSettings?.pinEnabled && appSettings.pinHash) {
-    const cookieStore = await cookies();
-    const token = cookieStore.get(PIN_COOKIE_NAME)?.value;
-    pinUnlocked = verifyPinSessionToken(token, appSettings.pinHash);
-  }
-
+export async function GET(request?: Request) {
+  // Touch request headers so Next.js treats this GET route dynamically at request time.
+  void request?.headers.get("accept");
   return NextResponse.json({
     ok: true,
-    databaseConnected: true,
-    hasProfile: Boolean(profile),
-    foodCount,
+    mode: "database-free-stateless",
     geminiConfigured: hasGeminiApiKey(),
-    lanAddresses: getLanAddresses(),
-    pinEnabled: Boolean(appSettings?.pinEnabled),
-    pinUnlocked,
+    defaultGeminiModel: process.env.GEMINI_MODEL?.trim() || "gemini-3.8-flash",
+    builtinFoodCount: BUILTIN_FOODS.length,
   });
 }

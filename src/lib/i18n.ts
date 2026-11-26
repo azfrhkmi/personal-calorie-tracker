@@ -126,7 +126,7 @@ export const DICTIONARIES: Record<Language, Dictionary> = {
       weeklyOverview: "7-Day Calorie Trend",
       onboardingTitle: "Set Up Your Nutrition Profile",
       onboardingSubtitle:
-        "Calculate your personalized BMR, TDEE, and daily macro targets stored locally in SQLite.",
+        "Calculate your personalized BMR, TDEE, and daily macro targets stored locally in your browser storage.",
       startOnboarding: "Create Profile",
       quickLog: "Log Food",
       scanMeal: "Scan Meal",
@@ -204,7 +204,7 @@ export const DICTIONARIES: Record<Language, Dictionary> = {
       weeklyOverview: "Trend Kalori 7 Hari",
       onboardingTitle: "Lengkapkan Profil Pemakanan Anda",
       onboardingSubtitle:
-        "Kira BMR, TDEE dan sasaran makro harian anda yang disimpan secara tempatan dalam SQLite.",
+        "Kira BMR, TDEE dan sasaran makro harian anda yang disimpan secara tempatan dalam storan pelayar anda.",
       startOnboarding: "Cipta Profil",
       quickLog: "Rekod Makanan",
       scanMeal: "Imbas Hidangan",

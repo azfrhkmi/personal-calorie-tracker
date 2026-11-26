@@ -1,33 +1,24 @@
 import { NextResponse } from "next/server";
 import { round1 } from "@/lib/calculations";
-import { ensureDatabaseReady, prisma } from "@/lib/prisma";
-import {
-  handleUnexpectedError,
-  jsonError,
-  requirePinUnlocked,
-} from "@/lib/api-helpers";
+import { BUILTIN_FOODS } from "@/lib/nutrition-catalog";
+import { handleUnexpectedError, jsonError } from "@/lib/api-helpers";
 
 export async function GET(request: Request) {
   try {
-    const pinBlock = await requirePinUnlocked();
-    if (pinBlock) return pinBlock;
-
-    await ensureDatabaseReady();
     const { searchParams } = new URL(request.url);
     const code = (searchParams.get("code") || "").replace(/[^0-9A-Za-z-]/g, "");
     if (!code || code.length < 4) {
       return jsonError("Enter a valid barcode (at least 4 characters)", 400);
     }
 
-    // 1. Check local SQLite catalog first
-    const localFood = await prisma.food.findUnique({ where: { barcode: code } });
+    const localFood = BUILTIN_FOODS.find((f) => f.barcode === code);
     if (localFood) {
       return NextResponse.json({
         found: true,
-        sourceType: "LOCAL_DB",
+        sourceType: "LOCAL_REFERENCE",
         product: {
           name: localFood.name,
-          localName: localFood.localName,
+          localName: localFood.localName ?? null,
           category: localFood.category,
           servingName: localFood.servingName,
           servingSizeG: localFood.servingSizeG,
@@ -44,7 +35,6 @@ export async function GET(request: Request) {
       });
     }
 
-    // 2. Query Open Food Facts public v2 API with required User-Agent
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 7000);
     try {
@@ -82,7 +72,7 @@ export async function GET(request: Request) {
         return NextResponse.json({
           found: false,
           sourceType: "NOT_FOUND",
-          message: `Barcode ${code} was not found in Open Food Facts. You can add it manually and save to your local database.`,
+          message: `Barcode ${code} was not found in Open Food Facts. You can add it manually and save it to your browser catalog.`,
         });
       }
 
@@ -96,10 +86,9 @@ export async function GET(request: Request) {
             : 0;
       const servingQty = Number(p.serving_quantity) || 100;
 
-      const productName = [p.product_name, p.brands]
-        .filter(Boolean)
-        .join(" — ")
-        .trim() || `Barcode ${code}`;
+      const productName =
+        [p.product_name, p.brands].filter(Boolean).join(" — ").trim() ||
+        `Barcode ${code}`;
 
       return NextResponse.json({
         found: true,

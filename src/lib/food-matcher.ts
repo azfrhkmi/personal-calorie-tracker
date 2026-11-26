@@ -1,10 +1,10 @@
-import type { Food } from "@/generated/prisma/client";
 import { calculateNutrientsForPortion, round1 } from "./calculations";
 import type { AIFoodItem } from "./ai/types";
+import type { NutritionFoodItem } from "./nutrition-catalog";
 
 export interface EnrichedScannedFood {
   tempId: string;
-  foodId: number | null;
+  foodId: string | null;
   name: string;
   matchedFoodName: string | null;
   portionG: number;
@@ -37,8 +37,8 @@ function normalizeName(value: string): string {
 export function findBestFoodMatch(
   query: string,
   localName: string | undefined,
-  foods: Food[]
-): Food | null {
+  foods: NutritionFoodItem[]
+): NutritionFoodItem | null {
   const candidates = [query, localName]
     .filter((v): v is string => Boolean(v && v.trim()))
     .map(normalizeName);
@@ -56,7 +56,7 @@ export function findBestFoodMatch(
   }
 
   // 2. Substring / token overlap scoring
-  let bestFood: Food | null = null;
+  let bestFood: NutritionFoodItem | null = null;
   let bestScore = 0;
 
   for (const food of foods) {
@@ -93,14 +93,14 @@ export function findBestFoodMatch(
 }
 
 /**
- * Maps AI-detected items against the local SQLite nutrition catalog.
- * Whenever a local food matches, nutritional values are computed strictly from
- * the local database using: Nutrient = Per100g * PortionG / 100.
- * Unmatched items display an AI estimate clearly labeled as an AI estimate.
+ * Maps AI-detected items against the bundled / custom nutrition dataset.
+ * Matched foods calculate nutrition strictly using:
+ * nutrient = nutrientPer100g * portionWeight / 100.
+ * Unmatched foods display AI-generated estimates clearly labeled as AI Estimates.
  */
 export function resolveScannedFoodsAgainstCatalog(
   aiFoods: AIFoodItem[],
-  foods: Food[]
+  foods: NutritionFoodItem[]
 ): EnrichedScannedFood[] {
   return aiFoods.map((item, idx) => {
     const match = findBestFoodMatch(item.name, item.local_name, foods);
@@ -134,7 +134,7 @@ export function resolveScannedFoodsAgainstCatalog(
       };
     }
 
-    // No match in local SQLite catalog -> mark explicitly as AI Estimate
+    // No match in local reference dataset -> mark explicitly as AI Estimate
     const cal100 = item.fallback_calories_per_100g ?? 160;
     const prot100 = item.fallback_protein_per_100g ?? 7;
     const carb100 = item.fallback_carbs_per_100g ?? 18;
@@ -164,7 +164,7 @@ export function resolveScannedFoodsAgainstCatalog(
       proteinPer100g: round1(prot100),
       carbsPer100g: round1(carb100),
       fatPer100g: round1(fat100),
-      source: "AI Visual Estimate (Not in Local DB)",
+      source: "AI Visual Estimate (Unverified)",
       isAiEstimate: true,
       isVerified: false,
       confidence: item.confidence,
@@ -172,7 +172,7 @@ export function resolveScannedFoodsAgainstCatalog(
       possibleIngredients: item.possible_ingredients ?? [],
       uncertainty:
         item.uncertainty ||
-        "No matching item found in local database; review and adjust values.",
+        "No matching item found in local reference dataset; review and adjust values.",
     };
   });
 }

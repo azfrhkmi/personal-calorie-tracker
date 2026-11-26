@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Edit3, Plus, Ruler, Scale, Trash2 } from "lucide-react";
 import {
   CartesianGrid,
@@ -22,55 +22,35 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useApp } from "@/components/app-context";
-import { apiFetch, shiftDateStr } from "@/lib/client-utils";
+import { shiftDateStr } from "@/lib/client-utils";
 import { kgToLb, lbToKg, round1 } from "@/lib/calculations";
-
-interface WeightRow {
-  id: number;
-  dateStr: string;
-  weightKg: number;
-  note: string | null;
-}
-
-interface MeasurementRow {
-  id: number;
-  dateStr: string;
-  waistCm: number | null;
-  chestCm: number | null;
-  hipsCm: number | null;
-  armsCm: number | null;
-  thighsCm: number | null;
-  note: string | null;
-}
+import type { LocalWeightEntry } from "@/lib/storage";
 
 export default function ProgressPage() {
-  const { selectedDate, t, weightUnit } = useApp();
-  const [entries, setEntries] = useState<WeightRow[]>([]);
-  const [measurements, setMeasurements] = useState<MeasurementRow[]>([]);
-  const [summary, setSummary] = useState<{
-    startingWeightKg: number | null;
-    currentWeightKg: number | null;
-    targetWeightKg: number | null;
-    deltaFromStartKg: number | null;
-  }>({
-    startingWeightKg: null,
-    currentWeightKg: null,
-    targetWeightKg: null,
-    deltaFromStartKg: null,
-  });
+  const {
+    store,
+    selectedDate,
+    t,
+    weightUnit,
+    addWeight,
+    updateWeight,
+    deleteWeight,
+    addMeasurement,
+    deleteMeasurement,
+  } = useApp();
 
   const [customWeightDate, setWeightDate] = useState<string | null>(null);
   const weightDate = customWeightDate ?? selectedDate;
   const [weightInput, setWeightInput] = useState("");
   const [weightNote, setWeightNote] = useState("");
 
-  // Edit weight dialog
-  const [editingWeight, setEditingWeight] = useState<WeightRow | null>(null);
+  const [editingWeight, setEditingWeight] = useState<LocalWeightEntry | null>(
+    null
+  );
   const [editWeightVal, setEditWeightVal] = useState("");
   const [editWeightDate, setEditWeightDate] = useState("");
   const [editWeightNote, setEditWeightNote] = useState("");
 
-  // Optional body measurements
   const [customMDate, setMDate] = useState<string | null>(null);
   const mDate = customMDate ?? selectedDate;
   const [waist, setWaist] = useState("");
@@ -78,127 +58,80 @@ export default function ProgressPage() {
   const [hips, setHips] = useState("");
   const [arms, setArms] = useState("");
   const [thighs, setThighs] = useState("");
-  const [error, setError] = useState<string | null>(null);
 
-  const loadProgress = useCallback(async () => {
-    try {
-      const [wRes, mRes] = await Promise.all([
-        apiFetch<{
-          entries: WeightRow[];
-          summary: typeof summary;
-        }>("/api/weight", { cache: "no-store" }),
-        apiFetch<{ measurements: MeasurementRow[] }>("/api/measurements", {
-          cache: "no-store",
-        }),
-      ]);
-      setEntries(wRes.entries);
-      setSummary(wRes.summary);
-      setMeasurements(mRes.measurements);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load progress");
-    }
-  }, []);
+  const entries = useMemo(
+    () =>
+      [...store.weights].sort((a, b) => a.dateStr.localeCompare(b.dateStr)),
+    [store.weights]
+  );
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void loadProgress();
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [loadProgress]);
+  const summary = useMemo(() => {
+    const startingWeightKg =
+      entries.length > 0
+        ? entries[0].weightKg
+        : store.profile?.startingWeightKg ?? null;
+    const currentWeightKg =
+      entries.length > 0
+        ? entries[entries.length - 1].weightKg
+        : store.profile?.currentWeightKg ?? null;
+    const targetWeightKg = store.profile?.targetWeightKg ?? null;
+    const deltaFromStartKg =
+      startingWeightKg !== null && currentWeightKg !== null
+        ? round1(currentWeightKg - startingWeightKg)
+        : null;
+    return {
+      startingWeightKg,
+      currentWeightKg,
+      targetWeightKg,
+      deltaFromStartKg,
+    };
+  }, [entries, store.profile]);
 
   const displayWeight = (kg: number | null) => {
     if (kg === null) return "—";
     return weightUnit === "lb" ? `${kgToLb(kg)} lb` : `${kg} kg`;
   };
 
-  async function handleAddWeight(e: React.FormEvent) {
+  function handleAddWeight(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
     const val = Number(weightInput);
-    if (!val || val <= 0) return;
+    if (!val || val <= 0 || !weightDate) return;
     const kg = weightUnit === "lb" ? lbToKg(val) : val;
-
-    try {
-      await apiFetch("/api/weight", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dateStr: weightDate,
-          weightKg: kg,
-          note: weightNote || null,
-        }),
-      });
-      setWeightInput("");
-      setWeightNote("");
-      await loadProgress();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to log weight");
-    }
+    addWeight({ dateStr: weightDate, weightKg: kg, note: weightNote || null });
+    setWeightInput("");
+    setWeightNote("");
   }
 
-  async function handleSaveEditedWeight(e: React.FormEvent) {
+  function handleSaveEditedWeight(e: React.FormEvent) {
     e.preventDefault();
     if (!editingWeight) return;
     const val = Number(editWeightVal);
     if (!val || val <= 0) return;
     const kg = weightUnit === "lb" ? lbToKg(val) : val;
-
-    try {
-      await apiFetch(`/api/weight/${editingWeight.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dateStr: editWeightDate,
-          weightKg: kg,
-          note: editWeightNote || null,
-        }),
-      });
-      setEditingWeight(null);
-      await loadProgress();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update entry");
-    }
+    updateWeight(editingWeight.id, {
+      dateStr: editWeightDate,
+      weightKg: kg,
+      note: editWeightNote || null,
+    });
+    setEditingWeight(null);
   }
 
-  async function handleDeleteWeight(id: number) {
-    await apiFetch(`/api/weight/${id}`, { method: "DELETE" }).catch(() => null);
-    await loadProgress();
-  }
-
-  async function handleAddMeasurement(e: React.FormEvent) {
+  function handleAddMeasurement(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
-    try {
-      await apiFetch("/api/measurements", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dateStr: mDate,
-          waistCm: waist ? Number(waist) : null,
-          chestCm: chest ? Number(chest) : null,
-          hipsCm: hips ? Number(hips) : null,
-          armsCm: arms ? Number(arms) : null,
-          thighsCm: thighs ? Number(thighs) : null,
-        }),
-      });
-      setWaist("");
-      setChest("");
-      setHips("");
-      setArms("");
-      setThighs("");
-      await loadProgress();
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to save measurements"
-      );
-    }
-  }
-
-  async function handleDeleteMeasurement(id: number) {
-    await apiFetch(`/api/measurements/${id}`, { method: "DELETE" }).catch(
-      () => null
-    );
-    await loadProgress();
+    if (!mDate) return;
+    addMeasurement({
+      dateStr: mDate,
+      waistCm: waist ? Number(waist) : null,
+      chestCm: chest ? Number(chest) : null,
+      hipsCm: hips ? Number(hips) : null,
+      armsCm: arms ? Number(arms) : null,
+      thighsCm: thighs ? Number(thighs) : null,
+    });
+    setWaist("");
+    setChest("");
+    setHips("");
+    setArms("");
+    setThighs("");
   }
 
   const periodProgress = useMemo(() => {
@@ -233,17 +166,11 @@ export default function ProgressPage() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">{t.nav.progress}</h1>
         <p className="text-sm text-muted-foreground">
-          Weight trend, goal delta, and optional body measurements stored in SQLite.
+          Weight trend, goal delta, and optional body measurements stored in
+          your browser.
         </p>
       </div>
 
-      {error && (
-        <div className="rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-          {error}
-        </div>
-      )}
-
-      {/* Summary Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <Card className="glass-surface rounded-2xl">
           <CardContent className="p-4">
@@ -307,7 +234,6 @@ export default function ProgressPage() {
         </Card>
       </div>
 
-      {/* Weight Chart + Add Weight */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <Card className="lg:col-span-8 glass-surface rounded-3xl">
           <CardHeader>
@@ -401,7 +327,6 @@ export default function ProgressPage() {
         </Card>
       </div>
 
-      {/* Weight History & Body Measurements */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <Card className="glass-surface rounded-3xl">
           <CardHeader>
@@ -454,7 +379,7 @@ export default function ProgressPage() {
                     <button
                       type="button"
                       aria-label={`Delete weight ${entry.dateStr}`}
-                      onClick={() => handleDeleteWeight(entry.id)}
+                      onClick={() => deleteWeight(entry.id)}
                       className="p-1.5 text-muted-foreground hover:text-destructive rounded-lg"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -536,9 +461,9 @@ export default function ProgressPage() {
               </Button>
             </form>
 
-            {measurements.length > 0 && (
+            {store.measurements.length > 0 && (
               <div className="divide-y divide-border max-h-40 overflow-y-auto pt-1">
-                {measurements.map((m) => (
+                {store.measurements.map((m) => (
                   <div
                     key={m.id}
                     className="py-2 flex items-center justify-between gap-2 text-xs"
@@ -557,7 +482,7 @@ export default function ProgressPage() {
                     </span>
                     <button
                       type="button"
-                      onClick={() => handleDeleteMeasurement(m.id)}
+                      onClick={() => deleteMeasurement(m.id)}
                       className="p-1 text-muted-foreground hover:text-destructive"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -570,7 +495,6 @@ export default function ProgressPage() {
         </Card>
       </div>
 
-      {/* Edit Weight Dialog */}
       <Dialog
         open={Boolean(editingWeight)}
         onOpenChange={(open) => !open && setEditingWeight(null)}

@@ -61,7 +61,7 @@ export const foodSchema = z.object({
 });
 
 export const mealItemInputSchema = z.object({
-  foodId: z.number().int().positive().optional().nullable(),
+  foodId: z.string().optional().nullable(),
   foodName: z.string().trim().min(1).max(150),
   portionG: z.coerce.number().min(1).max(5000),
   quantityLabel: z.string().trim().max(80).optional().nullable(),

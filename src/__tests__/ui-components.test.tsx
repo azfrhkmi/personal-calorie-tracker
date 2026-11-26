@@ -24,8 +24,8 @@ describe("React UI Components", () => {
   });
 
   it("renders ProfileForm with live Mifflin-St Jeor target preview and guidance disclaimer", () => {
-    const onSaved = vi.fn();
-    render(<ProfileForm onSaved={onSaved} />);
+    const onSaveProfile = vi.fn();
+    render(<ProfileForm onSaveProfile={onSaveProfile} />);
     expect(screen.getByText(/Mifflin-St Jeor/i)).toBeTruthy();
     expect(screen.getByText(/Not medical advice/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Create Profile/i })).toBeTruthy();

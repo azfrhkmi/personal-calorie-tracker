@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Activity, Edit3, Plus, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,8 +14,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useApp } from "@/components/app-context";
-import { apiFetch, getNowTimeStr } from "@/lib/client-utils";
+import { getNowTimeStr } from "@/lib/client-utils";
 import { estimateExerciseCalories } from "@/lib/calculations";
+import type { LocalExerciseEntry } from "@/lib/storage";
 
 const EXERCISE_CATEGORIES = [
   { id: "walking", label: "Walking" },
@@ -28,24 +29,16 @@ const EXERCISE_CATEGORIES = [
   { id: "custom", label: "Other custom exercise" },
 ] as const;
 
-interface ExerciseRow {
-  id: number;
-  dateStr: string;
-  timeStr: string;
-  category: string;
-  name: string;
-  durationMin: number;
-  sets: number | null;
-  reps: number | null;
-  distanceKm: number | null;
-  estimatedCalories: number;
-  isEstimate: boolean;
-  notes: string | null;
-}
-
 export default function ExercisePage() {
-  const { selectedDate, t } = useApp();
-  const [entries, setEntries] = useState<ExerciseRow[]>([]);
+  const {
+    store,
+    selectedDate,
+    t,
+    addExercise,
+    updateExercise,
+    deleteExercise,
+  } = useApp();
+
   const [category, setCategory] = useState<string>("walking");
   const [name, setName] = useState("Brisk Walk");
   const [durationMin, setDurationMin] = useState("30");
@@ -55,98 +48,56 @@ export default function ExercisePage() {
   const [caloriesOverride, setCaloriesOverride] = useState("");
   const [notes, setNotes] = useState("");
 
-  const [editing, setEditing] = useState<ExerciseRow | null>(null);
+  const [editing, setEditing] = useState<LocalExerciseEntry | null>(null);
   const [editDuration, setEditDuration] = useState("0");
   const [editCalories, setEditCalories] = useState("0");
   const [editName, setEditName] = useState("");
-  const [error, setError] = useState<string | null>(null);
 
-  const loadExercises = useCallback(async () => {
-    if (!selectedDate) return;
-    try {
-      const res = await apiFetch<{ entries: ExerciseRow[] }>(
-        `/api/exercise?date=${encodeURIComponent(selectedDate)}`,
-        { cache: "no-store" }
-      );
-      setEntries(res.entries);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load exercises");
-    }
-  }, [selectedDate]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void loadExercises();
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [loadExercises]);
+  const entries = useMemo(() => {
+    if (!selectedDate) return [];
+    return store.exercises
+      .filter((e) => e.dateStr === selectedDate)
+      .sort((a, b) => b.timeStr.localeCompare(a.timeStr));
+  }, [store.exercises, selectedDate]);
 
   const liveEstimate = estimateExerciseCalories({
     category,
     durationMin: Number(durationMin) || 0,
     sets: sets ? Number(sets) : null,
     reps: reps ? Number(reps) : null,
+    weightKg: store.profile?.currentWeightKg,
   });
 
-  async function handleAddExercise(e: React.FormEvent) {
+  function handleAddExercise(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
-    try {
-      await apiFetch("/api/exercise", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dateStr: selectedDate,
-          timeStr: getNowTimeStr(),
-          category,
-          name: name.trim(),
-          durationMin: Number(durationMin) || 0,
-          sets: sets ? Number(sets) : null,
-          reps: reps ? Number(reps) : null,
-          distanceKm: distanceKm ? Number(distanceKm) : null,
-          estimatedCalories: caloriesOverride
-            ? Number(caloriesOverride)
-            : liveEstimate,
-          isEstimate: true,
-          notes: notes || null,
-        }),
-      });
-      setCaloriesOverride("");
-      setNotes("");
-      await loadExercises();
-      window.dispatchEvent(new CustomEvent("caloriepulse:data-updated"));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to log exercise");
-    }
+    if (!selectedDate) return;
+    addExercise({
+      dateStr: selectedDate,
+      timeStr: getNowTimeStr(),
+      category,
+      name: name.trim(),
+      durationMin: Number(durationMin) || 0,
+      sets: sets ? Number(sets) : null,
+      reps: reps ? Number(reps) : null,
+      distanceKm: distanceKm ? Number(distanceKm) : null,
+      estimatedCalories: caloriesOverride
+        ? Number(caloriesOverride)
+        : liveEstimate,
+      notes: notes || null,
+    });
+    setCaloriesOverride("");
+    setNotes("");
   }
 
-  async function handleUpdateExercise(e: React.FormEvent) {
+  function handleUpdateExercise(e: React.FormEvent) {
     e.preventDefault();
     if (!editing) return;
-    try {
-      await apiFetch(`/api/exercise/${editing.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: editName,
-          durationMin: Number(editDuration) || 0,
-          estimatedCalories: Number(editCalories) || 0,
-        }),
-      });
-      setEditing(null);
-      await loadExercises();
-      window.dispatchEvent(new CustomEvent("caloriepulse:data-updated"));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update exercise");
-    }
-  }
-
-  async function handleDelete(id: number) {
-    await apiFetch(`/api/exercise/${id}`, { method: "DELETE" }).catch(
-      () => null
-    );
-    await loadExercises();
-    window.dispatchEvent(new CustomEvent("caloriepulse:data-updated"));
+    updateExercise(editing.id, {
+      name: editName,
+      durationMin: Number(editDuration) || 0,
+      estimatedCalories: Number(editCalories) || 0,
+    });
+    setEditing(null);
   }
 
   const totalBurned = Math.round(
@@ -163,12 +114,6 @@ export default function ExercisePage() {
           expenditure kept separate from food goal unless enabled in Settings)
         </p>
       </div>
-
-      {error && (
-        <div className="rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-          {error}
-        </div>
-      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <Card className="lg:col-span-5 glass-surface rounded-3xl">
@@ -324,7 +269,7 @@ export default function ExercisePage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleDelete(ex.id)}
+                        onClick={() => deleteExercise(ex.id)}
                         className="p-1.5 text-muted-foreground hover:text-destructive rounded-lg"
                       >
                         <Trash2 className="h-3.5 w-3.5" />

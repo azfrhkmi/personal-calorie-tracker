@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import React, { Suspense, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   Bookmark,
@@ -8,6 +8,7 @@ import {
   Copy,
   Edit3,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   UtensilsCrossed,
@@ -24,85 +25,36 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useApp } from "@/components/app-context";
-import {
-  apiFetch,
-  enqueueOfflineMeal,
-  getNowTimeStr,
-} from "@/lib/client-utils";
+import { getNowTimeStr } from "@/lib/client-utils";
 import { calculateNutrientsForPortion, round1 } from "@/lib/calculations";
+import type { NutritionFoodItem } from "@/lib/nutrition-catalog";
+import type { LocalMeal, LocalMealItem, MealCategory } from "@/lib/storage";
 
-interface FoodRecord {
-  id: number;
-  name: string;
-  localName: string | null;
-  category: string;
-  servingName: string;
-  servingSizeG: number;
-  caloriesPer100g: number;
-  proteinPer100g: number;
-  carbsPer100g: number;
-  fatPer100g: number;
-  source: string;
-  isVerified: boolean;
-  isCustom: boolean;
-  notes: string | null;
-}
-
-interface MealItemRecord {
-  id: number;
-  foodId: number | null;
-  foodName: string;
-  portionG: number;
-  quantityLabel: string | null;
-  calories: number;
-  proteinG: number;
-  carbsG: number;
-  fatG: number;
-  source: string;
-  isAiEstimate: boolean;
-}
-
-interface MealRecord {
-  id: number;
-  dateStr: string;
-  category: "BREAKFAST" | "LUNCH" | "DINNER" | "SNACKS";
-  timeStr: string;
-  notes: string | null;
-  items: MealItemRecord[];
-}
-
-interface SavedMealRecord {
-  id: number;
-  name: string;
-  category: "BREAKFAST" | "LUNCH" | "DINNER" | "SNACKS";
-  totalCalories: number;
-  totalProteinG: number;
-  totalCarbsG: number;
-  totalFatG: number;
-  useCount: number;
-}
-
-const CATEGORIES: Array<"BREAKFAST" | "LUNCH" | "DINNER" | "SNACKS"> = [
-  "BREAKFAST",
-  "LUNCH",
-  "DINNER",
-  "SNACKS",
-];
+const CATEGORIES: MealCategory[] = ["BREAKFAST", "LUNCH", "DINNER", "SNACKS"];
 
 function FoodDiaryContent() {
-  const { selectedDate, t, isOnline } = useApp();
+  const {
+    store,
+    selectedDate,
+    catalogFoods,
+    t,
+    addMeal,
+    updateMealItem,
+    deleteMealItem,
+    clearDayMeals,
+    addCustomFood,
+    saveMealPreset,
+    logSavedMeal,
+    deleteSavedMeal,
+  } = useApp();
+
   const searchParams = useSearchParams();
   const urlCategory = searchParams.get("category");
 
-  const [meals, setMeals] = useState<MealRecord[]>([]);
-  const [foods, setFoods] = useState<FoodRecord[]>([]);
-  const [savedMeals, setSavedMeals] = useState<SavedMealRecord[]>([]);
   const [query, setQuery] = useState("");
   const [foodCategoryFilter, setFoodCategoryFilter] = useState("ALL");
 
-  const [activeMealCat, setActiveMealCat] = useState<
-    "BREAKFAST" | "LUNCH" | "DINNER" | "SNACKS"
-  >(
+  const [activeMealCat, setActiveMealCat] = useState<MealCategory>(
     urlCategory === "BREAKFAST" ||
       urlCategory === "LUNCH" ||
       urlCategory === "DINNER" ||
@@ -111,13 +63,14 @@ function FoodDiaryContent() {
       : "LUNCH"
   );
 
-  // Selected food modal/drawer for portion & logging
-  const [selectedFood, setSelectedFood] = useState<FoodRecord | null>(null);
+  // Selected catalog food dialog
+  const [selectedFood, setSelectedFood] = useState<NutritionFoodItem | null>(
+    null
+  );
   const [portionG, setPortionG] = useState("100");
   const [mealTime, setMealTime] = useState("12:00");
-  const [logging, setLogging] = useState(false);
 
-  // Quick fully-manual food entry (even without catalog item)
+  // Quick manual food entry
   const [manualOpen, setManualOpen] = useState(false);
   const [manualName, setManualName] = useState("");
   const [manualPortion, setManualPortion] = useState("100");
@@ -126,7 +79,7 @@ function FoodDiaryContent() {
   const [manualCarbs, setManualCarbs] = useState("30");
   const [manualFat, setManualFat] = useState("8");
 
-  // Create custom food dialog
+  // Custom food dialog
   const [customFoodOpen, setCustomFoodOpen] = useState(false);
   const [cfName, setCfName] = useState("");
   const [cfLocalName, setCfLocalName] = useState("");
@@ -140,62 +93,33 @@ function FoodDiaryContent() {
 
   // Edit existing diary item dialog
   const [editingItem, setEditingItem] = useState<
-    (MealItemRecord & { currentCategory: string }) | null
+    (LocalMealItem & { mealId: string; currentCategory: MealCategory }) | null
   >(null);
   const [editPortion, setEditPortion] = useState("100");
   const [editFoodName, setEditFoodName] = useState("");
-  const [editCategory, setEditCategory] = useState("LUNCH");
+  const [editCategory, setEditCategory] = useState<MealCategory>("LUNCH");
   const [editKcal, setEditKcal] = useState("0");
   const [editProt, setEditProt] = useState("0");
   const [editCarbs, setEditCarbs] = useState("0");
   const [editFat, setEditFat] = useState("0");
 
   const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
-  const loadDiaryData = useCallback(async () => {
-    if (!selectedDate) return;
-    try {
-      const [mealsRes, foodsRes, savedRes] = await Promise.all([
-        apiFetch<{ meals: MealRecord[] }>(
-          `/api/meals?date=${encodeURIComponent(selectedDate)}`,
-          { cache: "no-store" }
-        ),
-        apiFetch<{ foods: FoodRecord[] }>("/api/foods", { cache: "no-store" }),
-        apiFetch<{ savedMeals: SavedMealRecord[] }>("/api/saved-meals", {
-          cache: "no-store",
-        }),
-      ]);
-      setMeals(mealsRes.meals);
-      setFoods(foodsRes.foods);
-      setSavedMeals(savedRes.savedMeals);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load diary");
-    }
-  }, [selectedDate]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void loadDiaryData();
-    }, 0);
-    const onUpdated = () => {
-      void loadDiaryData();
-    };
-    window.addEventListener("caloriepulse:data-updated", onUpdated);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener("caloriepulse:data-updated", onUpdated);
-    };
-  }, [loadDiaryData]);
+  const meals = useMemo(() => {
+    if (!selectedDate) return [];
+    return store.meals
+      .filter((m) => m.dateStr === selectedDate)
+      .sort((a, b) => a.timeStr.localeCompare(b.timeStr));
+  }, [store.meals, selectedDate]);
 
   const foodCategories = useMemo(() => {
-    const set = new Set<string>(foods.map((f) => f.category));
+    const set = new Set<string>(catalogFoods.map((f) => f.category));
     return ["ALL", ...Array.from(set)];
-  }, [foods]);
+  }, [catalogFoods]);
 
   const filteredFoods = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return foods.filter((f) => {
+    return catalogFoods.filter((f) => {
       if (foodCategoryFilter !== "ALL" && f.category !== foodCategoryFilter) {
         return false;
       }
@@ -206,7 +130,7 @@ function FoodDiaryContent() {
         f.category.toLowerCase().includes(q)
       );
     });
-  }, [foods, query, foodCategoryFilter]);
+  }, [catalogFoods, query, foodCategoryFilter]);
 
   const selectedFoodNutrients = useMemo(() => {
     if (!selectedFood) return null;
@@ -214,13 +138,10 @@ function FoodDiaryContent() {
     return calculateNutrientsForPortion(selectedFood, g);
   }, [selectedFood, portionG]);
 
-  async function logSelectedFood() {
-    if (!selectedFood || !selectedFoodNutrients) return;
-    setLogging(true);
-    setError(null);
-    setNotice(null);
+  function logSelectedFood() {
+    if (!selectedFood || !selectedFoodNutrients || !selectedDate) return;
     const g = Math.max(1, Number(portionG) || 0);
-    const payload = {
+    addMeal({
       dateStr: selectedDate,
       category: activeMealCat,
       timeStr: mealTime || getNowTimeStr(),
@@ -240,42 +161,17 @@ function FoodDiaryContent() {
           isAiEstimate: false,
         },
       ],
-    };
-
-    try {
-      if (!isOnline) {
-        enqueueOfflineMeal(payload);
-        setNotice(`Offline: queued "${selectedFood.name}" locally.`);
-        setSelectedFood(null);
-        return;
-      }
-      await apiFetch("/api/meals", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      setNotice(`Added ${selectedFood.name} (${g}g) to ${t.meals[activeMealCat]}.`);
-      setSelectedFood(null);
-      await loadDiaryData();
-      window.dispatchEvent(new CustomEvent("caloriepulse:data-updated"));
-    } catch (err) {
-      if (!navigator.onLine) {
-        enqueueOfflineMeal(payload);
-        setNotice(`Queued "${selectedFood.name}" offline.`);
-        setSelectedFood(null);
-      } else {
-        setError(err instanceof Error ? err.message : "Failed to log food");
-      }
-    } finally {
-      setLogging(false);
-    }
+    });
+    setNotice(
+      `Added ${selectedFood.name} (${g}g) to ${t.meals[activeMealCat]}.`
+    );
+    setSelectedFood(null);
   }
 
-  async function handleManualMealSubmit(e: React.FormEvent) {
+  function handleManualMealSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
-    setNotice(null);
-    const payload = {
+    if (!selectedDate) return;
+    addMeal({
       dateStr: selectedDate,
       category: activeMealCat,
       timeStr: getNowTimeStr(),
@@ -295,190 +191,65 @@ function FoodDiaryContent() {
           isAiEstimate: false,
         },
       ],
-    };
-
-    try {
-      if (!isOnline) {
-        enqueueOfflineMeal(payload);
-        setNotice(`Offline: queued "${manualName}" locally.`);
-        setManualOpen(false);
-        setManualName("");
-        return;
-      }
-      await apiFetch("/api/meals", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      setManualOpen(false);
-      setManualName("");
-      setNotice(`Logged ${payload.items[0].foodName}.`);
-      await loadDiaryData();
-      window.dispatchEvent(new CustomEvent("caloriepulse:data-updated"));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to add manual entry");
-    }
+    });
+    setNotice(`Logged ${manualName.trim()} to ${t.meals[activeMealCat]}.`);
+    setManualOpen(false);
+    setManualName("");
   }
 
-  async function handleCreateCustomFood(e: React.FormEvent) {
+  function handleCreateCustomFood(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
-    try {
-      const res = await apiFetch<{ food: FoodRecord }>("/api/foods", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: cfName,
-          localName: cfLocalName || null,
-          category: cfCategory,
-          servingName: cfServingName,
-          servingSizeG: Number(cfServingSize) || 100,
-          caloriesPer100g: Number(cfKcal100) || 0,
-          proteinPer100g: Number(cfProt100) || 0,
-          carbsPer100g: Number(cfCarbs100) || 0,
-          fatPer100g: Number(cfFat100) || 0,
-          source: "User Custom Food",
-          isVerified: false,
-          isCustom: true,
-        }),
-      });
-      setCustomFoodOpen(false);
-      setCfName("");
-      setCfLocalName("");
-      setNotice(`Saved custom food "${res.food.name}" to local catalog.`);
-      await loadDiaryData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create custom food");
-    }
+    const created = addCustomFood({
+      name: cfName.trim(),
+      localName: cfLocalName.trim() || null,
+      category: cfCategory.trim() || "Custom",
+      servingName: cfServingName.trim() || "1 serving",
+      servingSizeG: Number(cfServingSize) || 100,
+      caloriesPer100g: Number(cfKcal100) || 0,
+      proteinPer100g: Number(cfProt100) || 0,
+      carbsPer100g: Number(cfCarbs100) || 0,
+      fatPer100g: Number(cfFat100) || 0,
+      fiberPer100g: 0,
+      source: "User Custom Food",
+      isVerified: false,
+    });
+    setCustomFoodOpen(false);
+    setCfName("");
+    setCfLocalName("");
+    setNotice(`Saved custom food "${created.name}" to your browser catalog.`);
   }
 
-  async function handleDeleteItem(id: number) {
-    try {
-      await apiFetch(`/api/meal-items/${id}`, { method: "DELETE" });
-      await loadDiaryData();
-      window.dispatchEvent(new CustomEvent("caloriepulse:data-updated"));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete item");
-    }
+  function handleDuplicateMeal(meal: LocalMeal) {
+    if (!selectedDate) return;
+    addMeal({
+      dateStr: selectedDate,
+      category: meal.category,
+      timeStr: getNowTimeStr(),
+      notes: "Duplicated meal",
+      aiUsed: false,
+      aiProvider: "MANUAL",
+      items: meal.items.map(({ id: _omit, ...rest }) => {
+        void _omit;
+        return rest;
+      }),
+    });
+    setNotice(`Duplicated ${t.meals[meal.category]} meal.`);
   }
 
-  async function handleDuplicateMeal(meal: MealRecord) {
-    try {
-      await apiFetch("/api/meals", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dateStr: selectedDate,
-          category: meal.category,
-          timeStr: getNowTimeStr(),
-          notes: "Duplicated meal",
-          aiUsed: false,
-          aiProvider: "MANUAL",
-          items: meal.items.map((i) => ({
-            foodId: i.foodId,
-            foodName: i.foodName,
-            portionG: i.portionG,
-            quantityLabel: i.quantityLabel,
-            calories: i.calories,
-            proteinG: i.proteinG,
-            carbsG: i.carbsG,
-            fatG: i.fatG,
-            source: i.source,
-            isAiEstimate: i.isAiEstimate,
-          })),
-        }),
-      });
-      setNotice(`Duplicated ${t.meals[meal.category]} meal.`);
-      await loadDiaryData();
-      window.dispatchEvent(new CustomEvent("caloriepulse:data-updated"));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to duplicate meal");
-    }
-  }
-
-  async function handleSaveMealPreset(meal: MealRecord) {
-    const presetName = `${t.meals[meal.category]} (${meal.items
-      .map((i) => i.foodName)
-      .slice(0, 2)
-      .join(" + ")})`;
-    try {
-      await apiFetch("/api/saved-meals", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: presetName.slice(0, 80),
-          category: meal.category,
-          items: meal.items.map((i) => ({
-            foodId: i.foodId,
-            foodName: i.foodName,
-            portionG: i.portionG,
-            quantityLabel: i.quantityLabel,
-            calories: i.calories,
-            proteinG: i.proteinG,
-            carbsG: i.carbsG,
-            fatG: i.fatG,
-            source: i.source,
-            isAiEstimate: i.isAiEstimate,
-          })),
-        }),
-      });
-      setNotice(`Saved "${presetName}" to Frequent Meals.`);
-      await loadDiaryData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save meal preset");
-    }
-  }
-
-  async function handleLogSavedMeal(id: number) {
-    try {
-      await apiFetch(`/api/saved-meals/${id}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dateStr: selectedDate,
-          timeStr: getNowTimeStr(),
-          category: activeMealCat,
-        }),
-      });
-      setNotice(`Logged saved meal to ${t.meals[activeMealCat]}.`);
-      await loadDiaryData();
-      window.dispatchEvent(new CustomEvent("caloriepulse:data-updated"));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to log saved meal");
-    }
-  }
-
-  async function handleDeleteSavedMeal(id: number) {
-    await apiFetch(`/api/saved-meals/${id}`, { method: "DELETE" }).catch(
-      () => null
-    );
-    await loadDiaryData();
-  }
-
-  async function handleSaveEditedItem(e: React.FormEvent) {
+  function handleSaveEditedItem(e: React.FormEvent) {
     e.preventDefault();
     if (!editingItem) return;
-    try {
-      await apiFetch(`/api/meal-items/${editingItem.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          foodName: editFoodName,
-          portionG: Number(editPortion) || 100,
-          category: editCategory,
-          calories: Number(editKcal) || 0,
-          proteinG: Number(editProt) || 0,
-          carbsG: Number(editCarbs) || 0,
-          fatG: Number(editFat) || 0,
-        }),
-      });
-      setEditingItem(null);
-      setNotice("Updated food entry.");
-      await loadDiaryData();
-      window.dispatchEvent(new CustomEvent("caloriepulse:data-updated"));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update entry");
-    }
+    updateMealItem(editingItem.mealId, editingItem.id, {
+      foodName: editFoodName,
+      portionG: Number(editPortion) || 100,
+      category: editCategory,
+      calories: Number(editKcal) || 0,
+      proteinG: Number(editProt) || 0,
+      carbsG: Number(editCarbs) || 0,
+      fatG: Number(editFat) || 0,
+    });
+    setEditingItem(null);
+    setNotice("Updated food entry.");
   }
 
   const dailyTotals = useMemo(() => {
@@ -530,6 +301,19 @@ function FoodDiaryContent() {
             <UtensilsCrossed className="h-4 w-4" />
             <span>New Custom Food</span>
           </Button>
+          {meals.length > 0 && selectedDate && (
+            <Button
+              variant="ghost"
+              onClick={() => {
+                clearDayMeals(selectedDate);
+                setNotice(`Cleared all food entries for ${selectedDate}.`);
+              }}
+              className="rounded-xl gap-1.5 text-muted-foreground hover:text-destructive"
+            >
+              <RotateCcw className="h-4 w-4" />
+              <span>Reset Day</span>
+            </Button>
+          )}
         </div>
       </div>
 
@@ -539,32 +323,21 @@ function FoodDiaryContent() {
           <span>{notice}</span>
         </div>
       )}
-      {error && (
-        <div className="rounded-2xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-          {error}
-        </div>
-      )}
 
-      {/* Search Food Catalog + Frequent Meals */}
+      {/* Search Reference Dataset + Frequent Meals */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <Card className="lg:col-span-7 glass-surface rounded-3xl">
           <CardHeader className="pb-3 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <CardTitle className="text-base font-semibold">
-                Nutrition Database Search
+                Nutrition Reference Search
               </CardTitle>
               <div className="flex items-center gap-2">
                 <Label className="text-xs text-muted-foreground">Log to:</Label>
                 <select
                   value={activeMealCat}
                   onChange={(e) =>
-                    setActiveMealCat(
-                      e.target.value as
-                        | "BREAKFAST"
-                        | "LUNCH"
-                        | "DINNER"
-                        | "SNACKS"
-                    )
+                    setActiveMealCat(e.target.value as MealCategory)
                   }
                   className="h-8 rounded-lg border border-input bg-background px-2 text-xs font-medium"
                 >
@@ -652,7 +425,6 @@ function FoodDiaryContent() {
           </CardContent>
         </Card>
 
-        {/* Saved Frequent Meals */}
         <Card className="lg:col-span-5 glass-surface rounded-3xl">
           <CardHeader className="pb-2">
             <CardTitle className="text-base font-semibold flex items-center gap-2">
@@ -661,13 +433,13 @@ function FoodDiaryContent() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-2.5 max-h-[380px] overflow-y-auto">
-            {savedMeals.length === 0 ? (
+            {store.savedMeals.length === 0 ? (
               <p className="text-xs text-muted-foreground py-6 text-center">
                 Log a meal below and click its bookmark icon to save frequent
-                combinations here.
+                combinations locally.
               </p>
             ) : (
-              savedMeals.map((sm) => (
+              store.savedMeals.map((sm) => (
                 <div
                   key={sm.id}
                   className="rounded-2xl border border-border bg-background/50 p-3 flex items-center justify-between gap-2"
@@ -683,14 +455,23 @@ function FoodDiaryContent() {
                     <Button
                       size="sm"
                       variant="secondary"
-                      onClick={() => handleLogSavedMeal(sm.id)}
+                      onClick={() => {
+                        if (!selectedDate) return;
+                        logSavedMeal(
+                          sm.id,
+                          selectedDate,
+                          getNowTimeStr(),
+                          activeMealCat
+                        );
+                        setNotice(`Logged saved meal to ${t.meals[activeMealCat]}.`);
+                      }}
                       className="h-8 rounded-xl text-xs"
                     >
                       Quick Log
                     </Button>
                     <button
                       type="button"
-                      onClick={() => handleDeleteSavedMeal(sm.id)}
+                      onClick={() => deleteSavedMeal(sm.id)}
                       aria-label={`Delete saved meal ${sm.name}`}
                       className="p-1.5 text-muted-foreground hover:text-destructive rounded-lg"
                     >
@@ -756,7 +537,10 @@ function FoodDiaryContent() {
                           <button
                             type="button"
                             title="Save as Frequent Meal"
-                            onClick={() => handleSaveMealPreset(meal)}
+                            onClick={() => {
+                              saveMealPreset(meal);
+                              setNotice("Saved to Frequent Meals.");
+                            }}
                             className="p-1 hover:text-primary rounded"
                           >
                             <Bookmark className="h-3.5 w-3.5" />
@@ -804,6 +588,7 @@ function FoodDiaryContent() {
                                 onClick={() => {
                                   setEditingItem({
                                     ...item,
+                                    mealId: meal.id,
                                     currentCategory: meal.category,
                                   });
                                   setEditFoodName(item.foodName);
@@ -821,7 +606,7 @@ function FoodDiaryContent() {
                               <button
                                 type="button"
                                 aria-label={`Delete ${item.foodName}`}
-                                onClick={() => handleDeleteItem(item.id)}
+                                onClick={() => deleteMealItem(meal.id, item.id)}
                                 className="p-1.5 text-muted-foreground hover:text-destructive rounded-lg"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -872,13 +657,7 @@ function FoodDiaryContent() {
                   <select
                     value={activeMealCat}
                     onChange={(e) =>
-                      setActiveMealCat(
-                        e.target.value as
-                          | "BREAKFAST"
-                          | "LUNCH"
-                          | "DINNER"
-                          | "SNACKS"
-                      )
+                      setActiveMealCat(e.target.value as MealCategory)
                     }
                     className="h-9 w-full rounded-lg border border-input bg-background px-2 text-sm"
                   >
@@ -941,11 +720,10 @@ function FoodDiaryContent() {
 
               <Button
                 type="button"
-                disabled={logging}
                 onClick={logSelectedFood}
                 className="w-full h-11 rounded-xl font-semibold"
               >
-                {logging ? "Logging..." : `Add to ${t.meals[activeMealCat]}`}
+                Add to {t.meals[activeMealCat]}
               </Button>
             </div>
           )}
@@ -974,13 +752,7 @@ function FoodDiaryContent() {
                 <select
                   value={activeMealCat}
                   onChange={(e) =>
-                    setActiveMealCat(
-                      e.target.value as
-                        | "BREAKFAST"
-                        | "LUNCH"
-                        | "DINNER"
-                        | "SNACKS"
-                    )
+                    setActiveMealCat(e.target.value as MealCategory)
                   }
                   className="h-9 w-full rounded-lg border border-input bg-background px-2 text-sm"
                 >
@@ -1087,7 +859,7 @@ function FoodDiaryContent() {
                 />
               </div>
               <div className="space-y-1">
-                <Label>Serving Label & Grams</Label>
+                <Label>Serving Label &amp; Grams</Label>
                 <div className="flex gap-2">
                   <Input
                     value={cfServingName}
@@ -1185,7 +957,9 @@ function FoodDiaryContent() {
                     setEditPortion(e.target.value);
                     if (editingItem && editingItem.portionG > 0 && nextG > 0) {
                       const ratio = nextG / editingItem.portionG;
-                      setEditKcal(String(Math.round(editingItem.calories * ratio)));
+                      setEditKcal(
+                        String(Math.round(editingItem.calories * ratio))
+                      );
                       setEditProt(String(round1(editingItem.proteinG * ratio)));
                       setEditCarbs(String(round1(editingItem.carbsG * ratio)));
                       setEditFat(String(round1(editingItem.fatG * ratio)));
@@ -1197,7 +971,9 @@ function FoodDiaryContent() {
                 <Label>Meal Category</Label>
                 <select
                   value={editCategory}
-                  onChange={(e) => setEditCategory(e.target.value)}
+                  onChange={(e) =>
+                    setEditCategory(e.target.value as MealCategory)
+                  }
                   className="h-9 w-full rounded-lg border border-input bg-background px-2 text-sm"
                 >
                   {CATEGORIES.map((c) => (
@@ -1257,7 +1033,9 @@ function FoodDiaryContent() {
 
 export default function FoodDiaryPage() {
   return (
-    <Suspense fallback={<div className="h-48 rounded-2xl bg-muted/40 animate-pulse" />}>
+    <Suspense
+      fallback={<div className="h-48 rounded-2xl bg-muted/40 animate-pulse" />}
+    >
       <FoodDiaryContent />
     </Suspense>
   );

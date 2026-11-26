@@ -1,16 +1,13 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
   Cpu,
   Download,
   HardDrive,
-  Lock,
   RefreshCw,
-  ShieldCheck,
-  Smartphone,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -21,31 +18,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useApp, type ThemeMode } from "@/components/app-context";
+import { ProfileForm } from "@/components/profile-form";
+import { getTodayDateStr, triggerTextDownload } from "@/lib/client-utils";
 import {
-  ProfileForm,
-  type ExistingProfileData,
-} from "@/components/profile-form";
-import { apiFetch } from "@/lib/client-utils";
-
-interface AIStatusFull {
-  activeProvider: "GEMINI" | "OLLAMA" | "MANUAL";
-  geminiConfigured: boolean;
-  geminiModel: string;
-  quotaExhausted: boolean;
-  quotaExhaustedAt: string | null;
-  ollamaEndpoint: string;
-  ollamaModel: string;
-  ollamaAvailable: boolean;
-  ollamaServerReachable: boolean;
-  ollamaInstalledModels: string[];
-  ollamaError?: string;
-  lastSuccessAt: string | null;
-  lastError: string | null;
-  lastErrorCode: string | null;
-  localRequestsToday: number;
-  localRequestsTotal: number;
-  quotaNotice: string;
-}
+  exportMealsToCsvString,
+  exportStoreToJsonString,
+  exportWeightsToCsvString,
+} from "@/lib/storage";
 
 interface VerifiedModelOption {
   id: string;
@@ -55,180 +34,47 @@ interface VerifiedModelOption {
 
 export default function SettingsPage() {
   const {
+    store,
+    todayStr,
     language,
-    setLanguageLocal,
     theme,
-    setThemeLocal,
     weightUnit,
-    setWeightUnitLocal,
-    refreshAppState,
+    serverAIConfig,
+    saveProfile,
+    updatePreferences,
+    resetQuotaFlag,
+    clearAllHistory,
+    importBackupJson,
+    refreshServerAiStatus,
     t,
   } = useApp();
 
-  const [profile, setProfile] = useState<ExistingProfileData | null>(null);
-  const [waterTargetMl, setWaterTargetMl] = useState("2500");
-  const [subtractExercise, setSubtractExercise] = useState(false);
-  const [pinEnabled, setPinEnabled] = useState(false);
-  const [hasPinConfigured, setHasPinConfigured] = useState(false);
-  const [newPin, setNewPin] = useState("");
-
-  // AI settings
-  const [aiStatus, setAiStatus] = useState<AIStatusFull | null>(null);
   const [verifiedModels, setVerifiedModels] = useState<VerifiedModelOption[]>(
     []
   );
   const [liveModels, setLiveModels] = useState<
     Array<{ name: string; displayName?: string }>
   >([]);
-  const [activeProvider, setActiveProvider] = useState<
-    "GEMINI" | "OLLAMA" | "MANUAL"
-  >("GEMINI");
-  const [geminiModel, setGeminiModel] = useState("gemini-3.8-flash");
-  const [ollamaEndpoint, setOllamaEndpoint] = useState(
-    "http://127.0.0.1:11434"
-  );
-  const [ollamaModel, setOllamaModel] = useState("llava");
   const [aiTestMsg, setAiTestMsg] = useState<{
     ok: boolean;
     text: string;
   } | null>(null);
   const [testingAi, setTestingAi] = useState(false);
 
-  // LAN & local files
-  const [lanAddresses, setLanAddresses] = useState<string[]>([]);
-  const [uploads, setUploads] = useState<
-    Array<{ filename: string; sizeBytes: number; createdAt: string }>
-  >([]);
-  const [uploadsTotalBytes, setUploadsTotalBytes] = useState(0);
-
+  const [waterTargetInput, setWaterTargetInput] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const loadAllSettings = useCallback(async () => {
-    try {
-      const [profRes, appRes, aiRes, healthRes, uploadsRes] = await Promise.all([
-        apiFetch<{ profile: ExistingProfileData | null }>("/api/profile"),
-        apiFetch<{
-          settings: {
-            language: "en" | "ms";
-            theme: ThemeMode;
-            waterTargetMl: number;
-            weightUnit: "kg" | "lb";
-            subtractExerciseCalories: boolean;
-            pinEnabled: boolean;
-            hasPinConfigured: boolean;
-          };
-        }>("/api/settings"),
-        apiFetch<{
-          status: AIStatusFull;
-          verifiedFreeTierModels: VerifiedModelOption[];
-        }>("/api/ai/settings"),
-        apiFetch<{ lanAddresses: string[] }>("/api/health"),
-        apiFetch<{
-          files: Array<{
-            filename: string;
-            sizeBytes: number;
-            createdAt: string;
-          }>;
-          totalBytes: number;
-        }>("/api/uploads"),
-      ]);
-
-      setProfile(profRes.profile);
-      setWaterTargetMl(String(appRes.settings.waterTargetMl));
-      setSubtractExercise(appRes.settings.subtractExerciseCalories);
-      setPinEnabled(appRes.settings.pinEnabled);
-      setHasPinConfigured(appRes.settings.hasPinConfigured);
-
-      setAiStatus(aiRes.status);
-      setVerifiedModels(aiRes.verifiedFreeTierModels);
-      setActiveProvider(aiRes.status.activeProvider);
-      setGeminiModel(aiRes.status.geminiModel);
-      setOllamaEndpoint(aiRes.status.ollamaEndpoint);
-      setOllamaModel(aiRes.status.ollamaModel);
-
-      setLanAddresses(healthRes.lanAddresses || []);
-      setUploads(uploadsRes.files || []);
-      setUploadsTotalBytes(uploadsRes.totalBytes || 0);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Failed to load settings"
-      );
-    }
-  }, []);
-
   useEffect(() => {
-    const timer = setTimeout(() => {
-      void loadAllSettings();
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [loadAllSettings]);
-
-  async function saveAppPreferences(overrides?: Record<string, unknown>) {
-    setErrorMsg(null);
-    setStatusMsg(null);
-    try {
-      const res = await apiFetch<{
-        settings: {
-          language: "en" | "ms";
-          theme: ThemeMode;
-          weightUnit: "kg" | "lb";
-          pinEnabled: boolean;
-          hasPinConfigured: boolean;
-        };
-      }>("/api/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          language,
-          theme,
-          weightUnit,
-          waterTargetMl: Number(waterTargetMl) || 2500,
-          subtractExerciseCalories: subtractExercise,
-          pinEnabled,
-          ...(newPin.trim() ? { newPin: newPin.trim() } : {}),
-          ...overrides,
-        }),
-      });
-      setNewPin("");
-      setPinEnabled(res.settings.pinEnabled);
-      setHasPinConfigured(res.settings.hasPinConfigured);
-      setStatusMsg("App preferences saved.");
-      await refreshAppState();
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Failed to save settings"
-      );
-    }
-  }
-
-  async function saveAiSettings(resetQuotaFlag = false) {
-    setErrorMsg(null);
-    setAiTestMsg(null);
-    try {
-      const res = await apiFetch<{ status: AIStatusFull }>("/api/ai/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          activeProvider,
-          geminiModel,
-          ollamaEndpoint,
-          ollamaModel,
-          resetQuotaFlag,
-        }),
-      });
-      setAiStatus(res.status);
-      setStatusMsg(
-        resetQuotaFlag
-          ? "AI settings saved and quota pause flag cleared."
-          : "AI configuration saved."
-      );
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Failed to update AI settings"
-      );
-    }
-  }
+    fetch("/api/ai/settings", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.verifiedFreeTierModels) {
+          setVerifiedModels(data.verifiedFreeTierModels);
+        }
+      })
+      .catch(() => null);
+  }, []);
 
   async function runAiAction(
     action: "test_gemini" | "test_ollama" | "list_gemini_models"
@@ -241,13 +87,14 @@ export default function SettingsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action,
-          model: action === "test_ollama" ? ollamaModel : geminiModel,
-          endpoint: ollamaEndpoint,
+          model:
+            action === "test_ollama"
+              ? store.preferences.ollamaModel
+              : store.preferences.geminiModel,
+          endpoint: store.preferences.ollamaEndpoint,
         }),
       });
       const data = await res.json();
-      if (data.status) setAiStatus(data.status);
-
       if (!res.ok) {
         setAiTestMsg({ ok: false, text: data?.error || "Test failed" });
         return;
@@ -257,16 +104,47 @@ export default function SettingsPage() {
         setLiveModels(data.models || []);
         setAiTestMsg({
           ok: true,
-          text: `Discovered ${data.models?.length || 0} Free-Tier-eligible Flash/Gemma model(s) from Google AI Studio.`,
+          text: `Discovered ${data.models?.length || 0} Free-Tier-eligible Flash/Gemma model(s).`,
         });
       } else {
         setAiTestMsg({ ok: true, text: data.message });
       }
+      await refreshServerAiStatus();
     } catch {
-      setAiTestMsg({ ok: false, text: "Network error reaching backend." });
+      setAiTestMsg({ ok: false, text: "Network error reaching AI route." });
     } finally {
       setTestingAi(false);
     }
+  }
+
+  function handleExportJson() {
+    const json = exportStoreToJsonString(store);
+    triggerTextDownload(
+      json,
+      `caloriepulse-backup-${todayStr || getTodayDateStr()}.json`,
+      "application/json;charset=utf-8"
+    );
+    setStatusMsg("JSON backup exported.");
+  }
+
+  function handleExportMealsCsv() {
+    const csv = exportMealsToCsvString(store);
+    triggerTextDownload(
+      csv,
+      `caloriepulse-meals-${todayStr || getTodayDateStr()}.csv`,
+      "text/csv;charset=utf-8"
+    );
+    setStatusMsg("Meals CSV exported.");
+  }
+
+  function handleExportWeightCsv() {
+    const csv = exportWeightsToCsvString(store);
+    triggerTextDownload(
+      csv,
+      `caloriepulse-weight-${todayStr || getTodayDateStr()}.csv`,
+      "text/csv;charset=utf-8"
+    );
+    setStatusMsg("Weight CSV exported.");
   }
 
   async function handleRestoreBackup(e: React.ChangeEvent<HTMLInputElement>) {
@@ -277,16 +155,8 @@ export default function SettingsPage() {
     setStatusMsg(null);
     try {
       const text = await file.text();
-      const json = JSON.parse(text);
-      await apiFetch("/api/backup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(json),
-      });
-      setStatusMsg("SQLite backup restored successfully.");
-      await refreshAppState();
-      await loadAllSettings();
-      window.dispatchEvent(new CustomEvent("caloriepulse:data-updated"));
+      importBackupJson(text);
+      setStatusMsg("Browser backup restored and validated successfully.");
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : "Failed to restore backup file"
@@ -294,26 +164,20 @@ export default function SettingsPage() {
     }
   }
 
-  async function handleDeleteSingleImage(filename: string) {
-    await apiFetch(`/api/uploads/${encodeURIComponent(filename)}`, {
-      method: "DELETE",
-    }).catch(() => null);
-    await loadAllSettings();
-  }
-
-  async function handleClearAllImages() {
-    await apiFetch("/api/uploads", { method: "DELETE" }).catch(() => null);
-    setStatusMsg("All locally stored meal images deleted.");
-    await loadAllSettings();
-  }
+  const prefs = store.preferences;
+  const telemetry = store.aiTelemetry;
+  const localRequestsToday =
+    telemetry.localRequestsDate === (todayStr || getTodayDateStr())
+      ? telemetry.localRequestsToday
+      : 0;
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">{t.nav.settings}</h1>
         <p className="text-sm text-muted-foreground">
-          Profile targets, Zero-Cost AI providers, local SQLite backups, PIN
-          security, and iPhone LAN access.
+          Daily targets, Zero-Cost Gemini configuration, browser localStorage
+          backups, and preferences.
         </p>
       </div>
 
@@ -339,18 +203,19 @@ export default function SettingsPage() {
         </CardHeader>
         <CardContent>
           <ProfileForm
-            key={profile ? `${profile.age}-${profile.calorieTarget}` : "new"}
-            initialProfile={profile}
+            key={
+              store.profile
+                ? `${store.profile.age}-${store.profile.calorieTarget}`
+                : "new"
+            }
+            initialProfile={store.profile}
+            onSaveProfile={saveProfile}
             compact
-            onSaved={async () => {
-              await refreshAppState();
-              await loadAllSettings();
-            }}
           />
         </CardContent>
       </Card>
 
-      {/* AI Provider Settings — Strict Zero Cost */}
+      {/* AI Provider Settings — Stateless Zero Cost */}
       <Card className="glass-surface rounded-3xl">
         <CardHeader className="space-y-1">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -359,98 +224,97 @@ export default function SettingsPage() {
               <span>AI Food Recognition Settings (Zero-Cost Policy)</span>
             </CardTitle>
             <Badge
-              variant={aiStatus?.quotaExhausted ? "destructive" : "secondary"}
+              variant={telemetry.quotaExhausted ? "destructive" : "secondary"}
             >
-              {aiStatus?.quotaExhausted
+              {telemetry.quotaExhausted
                 ? "Gemini Quota Reached (Paused)"
-                : aiStatus?.activeProvider === "GEMINI"
-                  ? aiStatus.geminiConfigured
+                : prefs.activeProvider === "GEMINI"
+                  ? serverAIConfig?.geminiConfigured
                     ? "Gemini Free Tier Ready"
-                    : "Gemini Key Missing"
-                  : aiStatus?.activeProvider === "OLLAMA"
-                    ? aiStatus.ollamaAvailable
-                      ? "Ollama Local Ready"
-                      : "Ollama Not Reachable"
+                    : "Gemini Key Missing on Server"
+                  : prefs.activeProvider === "OLLAMA"
+                    ? "Ollama Optional Local"
                     : "Manual Mode"}
             </Badge>
           </div>
           <p className="text-xs text-muted-foreground">
-            API keys are stored only in <code>.env.local</code> on your laptop —
-            never in SQLite or browser storage. Paid models and automatic billing
-            fallbacks are strictly disabled.
+            <code>GEMINI_API_KEY</code> is configured solely in server
+            environment variables (<code>.env.local</code> or Vercel Environment
+            Variables) — never stored in <code>localStorage</code> or client
+            bundles.
           </p>
         </CardHeader>
 
         <CardContent className="space-y-5">
-          {/* Live Telemetry Panel */}
-          {aiStatus && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="rounded-2xl bg-muted/40 p-3">
-                <div className="text-[11px] text-muted-foreground">
-                  Active Provider
-                </div>
-                <div className="text-sm font-semibold mt-0.5">
-                  {aiStatus.activeProvider}
-                </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="rounded-2xl bg-muted/40 p-3">
+              <div className="text-[11px] text-muted-foreground">
+                Active Provider
               </div>
-              <div className="rounded-2xl bg-muted/40 p-3">
-                <div className="text-[11px] text-muted-foreground">
-                  Local Requests (Today / Total)
-                </div>
-                <div className="text-sm font-semibold tabular-nums mt-0.5">
-                  {aiStatus.localRequestsToday} / {aiStatus.localRequestsTotal}
-                </div>
-              </div>
-              <div className="rounded-2xl bg-muted/40 p-3">
-                <div className="text-[11px] text-muted-foreground">
-                  Last Success
-                </div>
-                <div className="text-xs font-medium mt-0.5">
-                  {aiStatus.lastSuccessAt
-                    ? new Date(aiStatus.lastSuccessAt).toLocaleString()
-                    : "None yet"}
-                </div>
-              </div>
-              <div className="rounded-2xl bg-muted/40 p-3">
-                <div className="text-[11px] text-muted-foreground">
-                  Gemini Key Status
-                </div>
-                <div className="text-sm font-semibold mt-0.5">
-                  {aiStatus.geminiConfigured
-                    ? "Configured in .env.local"
-                    : "Not set"}
-                </div>
+              <div className="text-sm font-semibold mt-0.5">
+                {prefs.activeProvider}
               </div>
             </div>
-          )}
+            <div className="rounded-2xl bg-muted/40 p-3">
+              <div className="text-[11px] text-muted-foreground">
+                Local Scans (Today / Total)
+              </div>
+              <div className="text-sm font-semibold tabular-nums mt-0.5">
+                {localRequestsToday} / {telemetry.localRequestsTotal}
+              </div>
+            </div>
+            <div className="rounded-2xl bg-muted/40 p-3">
+              <div className="text-[11px] text-muted-foreground">
+                Last Success
+              </div>
+              <div className="text-xs font-medium mt-0.5">
+                {telemetry.lastSuccessAt
+                  ? new Date(telemetry.lastSuccessAt).toLocaleString()
+                  : "None yet"}
+              </div>
+            </div>
+            <div className="rounded-2xl bg-muted/40 p-3">
+              <div className="text-[11px] text-muted-foreground">
+                Server Gemini Key
+              </div>
+              <div className="text-sm font-semibold mt-0.5">
+                {serverAIConfig?.geminiConfigured ? "Configured" : "Not set"}
+              </div>
+            </div>
+          </div>
 
-          {aiStatus?.lastError && (
+          {telemetry.lastError && (
             <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300 space-y-1">
               <div className="font-semibold">
-                Recent Error ({aiStatus.lastErrorCode || "AI_ERROR"}):
+                Recent Error ({telemetry.lastErrorCode || "AI_ERROR"}):
               </div>
-              <div>{aiStatus.lastError}</div>
+              <div>{telemetry.lastError}</div>
             </div>
           )}
 
-          <p className="text-[11px] text-muted-foreground">
-            {aiStatus?.quotaNotice}
-          </p>
+          {serverAIConfig?.quotaNotice && (
+            <p className="text-[11px] text-muted-foreground">
+              {serverAIConfig.quotaNotice}
+            </p>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="space-y-1.5">
               <Label>Active AI Mode</Label>
               <select
-                value={activeProvider}
+                value={prefs.activeProvider}
                 onChange={(e) =>
-                  setActiveProvider(
-                    e.target.value as "GEMINI" | "OLLAMA" | "MANUAL"
-                  )
+                  updatePreferences({
+                    activeProvider: e.target.value as
+                      | "GEMINI"
+                      | "OLLAMA"
+                      | "MANUAL",
+                  })
                 }
                 className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
               >
-                <option value="GEMINI">Gemini Free Tier (Cloud Free)</option>
-                <option value="OLLAMA">Ollama Local AI (Optional)</option>
+                <option value="GEMINI">Gemini Free Tier (Recommended)</option>
+                <option value="OLLAMA">Ollama Local AI (Local Only)</option>
                 <option value="MANUAL">Manual Entry Only (No AI)</option>
               </select>
             </div>
@@ -459,13 +323,13 @@ export default function SettingsPage() {
               <Label>Gemini Free Tier Model ID</Label>
               <select
                 value={
-                  verifiedModels.some((m) => m.id === geminiModel)
-                    ? geminiModel
+                  verifiedModels.some((m) => m.id === prefs.geminiModel)
+                    ? prefs.geminiModel
                     : "__custom__"
                 }
                 onChange={(e) => {
                   if (e.target.value !== "__custom__") {
-                    setGeminiModel(e.target.value);
+                    updatePreferences({ geminiModel: e.target.value });
                   }
                 }}
                 className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
@@ -475,29 +339,35 @@ export default function SettingsPage() {
                     {m.label}
                   </option>
                 ))}
-                {!verifiedModels.some((m) => m.id === geminiModel) && (
-                  <option value="__custom__">Custom ({geminiModel})</option>
+                {!verifiedModels.some((m) => m.id === prefs.geminiModel) && (
+                  <option value="__custom__">Custom ({prefs.geminiModel})</option>
                 )}
               </select>
               <Input
-                value={geminiModel}
-                onChange={(e) => setGeminiModel(e.target.value)}
+                value={prefs.geminiModel}
+                onChange={(e) =>
+                  updatePreferences({ geminiModel: e.target.value })
+                }
                 placeholder="gemini-3.8-flash"
                 className="h-8 text-xs mt-1"
               />
             </div>
 
             <div className="space-y-1.5">
-              <Label>Ollama Local Endpoint &amp; Vision Model</Label>
+              <Label>Ollama Local Endpoint &amp; Model (Optional)</Label>
               <Input
-                value={ollamaEndpoint}
-                onChange={(e) => setOllamaEndpoint(e.target.value)}
+                value={prefs.ollamaEndpoint}
+                onChange={(e) =>
+                  updatePreferences({ ollamaEndpoint: e.target.value })
+                }
                 placeholder="http://127.0.0.1:11434"
                 className="h-9 text-xs"
               />
               <Input
-                value={ollamaModel}
-                onChange={(e) => setOllamaModel(e.target.value)}
+                value={prefs.ollamaModel}
+                onChange={(e) =>
+                  updatePreferences({ ollamaModel: e.target.value })
+                }
                 placeholder="llava"
                 className="h-8 text-xs mt-1"
               />
@@ -507,7 +377,7 @@ export default function SettingsPage() {
           {liveModels.length > 0 && (
             <div className="rounded-2xl border border-border bg-muted/30 p-3 space-y-2">
               <div className="text-xs font-medium">
-                Live Models Returned by Your Gemini Key (Click to select):
+                Live Free-Tier-Eligible Models Returned by Server Key:
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {liveModels.map((m) => (
@@ -515,8 +385,10 @@ export default function SettingsPage() {
                     key={m.name}
                     type="button"
                     size="xs"
-                    variant={geminiModel === m.name ? "default" : "outline"}
-                    onClick={() => setGeminiModel(m.name)}
+                    variant={
+                      prefs.geminiModel === m.name ? "default" : "outline"
+                    }
+                    onClick={() => updatePreferences({ geminiModel: m.name })}
                   >
                     {m.name}
                   </Button>
@@ -538,13 +410,6 @@ export default function SettingsPage() {
           )}
 
           <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              onClick={() => saveAiSettings(false)}
-              className="rounded-xl"
-            >
-              Save AI Configuration
-            </Button>
             <Button
               type="button"
               variant="outline"
@@ -570,13 +435,16 @@ export default function SettingsPage() {
               onClick={() => runAiAction("test_ollama")}
               className="rounded-xl"
             >
-              Test Ollama Connection
+              Test Local Ollama
             </Button>
-            {aiStatus?.quotaExhausted && (
+            {telemetry.quotaExhausted && (
               <Button
                 type="button"
                 variant="secondary"
-                onClick={() => saveAiSettings(true)}
+                onClick={() => {
+                  resetQuotaFlag();
+                  setStatusMsg("Quota pause flag cleared.");
+                }}
                 className="rounded-xl gap-1.5"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
@@ -587,188 +455,135 @@ export default function SettingsPage() {
         </CardContent>
       </Card>
 
-      {/* Preferences & Security */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <Card className="glass-surface rounded-3xl">
-          <CardHeader>
-            <CardTitle className="text-base font-semibold">
-              Display, Units &amp; Goals
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <Label>Language</Label>
-                <select
-                  value={language}
-                  onChange={(e) => {
-                    const lang = e.target.value as "en" | "ms";
-                    setLanguageLocal(lang);
-                  }}
-                  className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
-                >
-                  <option value="en">English</option>
-                  <option value="ms">Bahasa Melayu</option>
-                </select>
-              </div>
-              <div className="space-y-1">
-                <Label>Theme</Label>
-                <select
-                  value={theme}
-                  onChange={(e) => setThemeLocal(e.target.value as ThemeMode)}
-                  className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
-                >
-                  <option value="dark">Dark (Default)</option>
-                  <option value="light">Light</option>
-                  <option value="system">System</option>
-                </select>
-              </div>
-              <div className="space-y-1">
-                <Label>Weight Units</Label>
-                <select
-                  value={weightUnit}
-                  onChange={(e) =>
-                    setWeightUnitLocal(e.target.value as "kg" | "lb")
-                  }
-                  className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
-                >
-                  <option value="kg">Kilograms (kg)</option>
-                  <option value="lb">Pounds (lb)</option>
-                </select>
-              </div>
-              <div className="space-y-1">
-                <Label>Daily Water Target (ml)</Label>
+      {/* Display Preferences */}
+      <Card className="glass-surface rounded-3xl">
+        <CardHeader>
+          <CardTitle className="text-base font-semibold">
+            Display, Units &amp; Goals
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="space-y-1">
+              <Label>Language</Label>
+              <select
+                value={language}
+                onChange={(e) =>
+                  updatePreferences({
+                    language: e.target.value as "en" | "ms",
+                  })
+                }
+                className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
+              >
+                <option value="en">English</option>
+                <option value="ms">Bahasa Melayu</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <Label>Theme</Label>
+              <select
+                value={theme}
+                onChange={(e) =>
+                  updatePreferences({ theme: e.target.value as ThemeMode })
+                }
+                className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
+              >
+                <option value="dark">Dark (Default)</option>
+                <option value="light">Light</option>
+                <option value="system">System</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <Label>Weight Units</Label>
+              <select
+                value={weightUnit}
+                onChange={(e) =>
+                  updatePreferences({
+                    weightUnit: e.target.value as "kg" | "lb",
+                  })
+                }
+                className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
+              >
+                <option value="kg">Kilograms (kg)</option>
+                <option value="lb">Pounds (lb)</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <Label>Daily Water Target (ml)</Label>
+              <div className="flex gap-2">
                 <Input
                   type="number"
                   min={500}
                   max={10000}
-                  value={waterTargetMl}
-                  onChange={(e) => setWaterTargetMl(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between rounded-2xl border border-border p-3">
-              <div>
-                <div className="text-sm font-medium">
-                  Add Exercise Calories to Daily Food Target
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  Off by default to keep food intake and exercise separate.
-                </div>
-              </div>
-              <Switch
-                checked={subtractExercise}
-                onCheckedChange={setSubtractExercise}
-              />
-            </div>
-
-            <Button
-              type="button"
-              onClick={() => saveAppPreferences()}
-              className="rounded-xl"
-            >
-              Save Preferences
-            </Button>
-          </CardContent>
-        </Card>
-
-        {/* PIN Security & LAN iPhone Access */}
-        <Card className="glass-surface rounded-3xl">
-          <CardHeader>
-            <CardTitle className="text-base font-semibold flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-primary" />
-              <span>Security &amp; iPhone Wi-Fi Access</span>
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="rounded-2xl border border-border p-3.5 space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Lock className="h-4 w-4 text-primary" />
-                  <div>
-                    <div className="text-sm font-medium">
-                      Single-User PIN Protection
-                    </div>
-                    <div className="text-xs text-muted-foreground">
-                      Recommended when sharing over home Wi-Fi.
-                    </div>
-                  </div>
-                </div>
-                <Switch
-                  checked={pinEnabled}
-                  onCheckedChange={setPinEnabled}
-                />
-              </div>
-              <div className="flex gap-2">
-                <Input
-                  type="password"
-                  inputMode="numeric"
-                  maxLength={8}
-                  placeholder={
-                    hasPinConfigured
-                      ? "Enter new 4-8 digit PIN (optional)"
-                      : "Set 4-8 digit PIN"
-                  }
-                  value={newPin}
-                  onChange={(e) => setNewPin(e.target.value)}
+                  value={waterTargetInput ?? String(prefs.waterTargetMl)}
+                  onChange={(e) => setWaterTargetInput(e.target.value)}
                 />
                 <Button
                   type="button"
                   variant="secondary"
-                  onClick={() => saveAppPreferences()}
+                  onClick={() => {
+                    const val = Number(waterTargetInput ?? prefs.waterTargetMl);
+                    if (val >= 500) {
+                      updatePreferences({ waterTargetMl: Math.round(val) });
+                      setWaterTargetInput(null);
+                      setStatusMsg("Water target updated.");
+                    }
+                  }}
                 >
-                  Apply PIN
+                  Save
                 </Button>
               </div>
             </div>
+          </div>
 
-            <div className="rounded-2xl bg-muted/40 p-3.5 space-y-2">
-              <div className="flex items-center gap-2 text-sm font-medium">
-                <Smartphone className="h-4 w-4 text-sky-400" />
-                <span>Open on iPhone Safari (Same Wi-Fi)</span>
+          <div className="flex items-center justify-between rounded-2xl border border-border p-3">
+            <div>
+              <div className="text-sm font-medium">
+                Add Exercise Calories to Daily Food Target
               </div>
-              <p className="text-xs text-muted-foreground">
-                Start server with <code>npm run dev:lan</code>, then open:
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {lanAddresses.length === 0 ? (
-                  <code className="text-xs">http://&lt;laptop-ip&gt;:3000</code>
-                ) : (
-                  lanAddresses.map((ip) => (
-                    <code
-                      key={ip}
-                      className="rounded-lg bg-background px-2.5 py-1 text-xs font-mono border border-border"
-                    >
-                      http://{ip}:3000
-                    </code>
-                  ))
-                )}
+              <div className="text-xs text-muted-foreground">
+                Off by default to keep food intake and exercise separate.
               </div>
             </div>
-          </CardContent>
-        </Card>
-      </div>
+            <Switch
+              checked={prefs.subtractExerciseCalories}
+              onCheckedChange={(checked) =>
+                updatePreferences({ subtractExerciseCalories: checked })
+              }
+            />
+          </div>
+        </CardContent>
+      </Card>
 
-      {/* Backup, Export & Local Images */}
+      {/* Browser Backup, Export & Clear History */}
       <Card className="glass-surface rounded-3xl">
         <CardHeader>
           <CardTitle className="text-base font-semibold flex items-center gap-2">
             <HardDrive className="h-4 w-4 text-primary" />
-            <span>SQLite Backup, Export &amp; Local Photo Storage</span>
+            <span>Browser Storage Backup, Export &amp; History Management</span>
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
+          <p className="text-xs text-muted-foreground">
+            Your daily logs are stored exclusively in this browser&apos;s{" "}
+            <code>localStorage</code> and are never sent to Gemini or saved in a
+            remote database.
+          </p>
+
           <div className="flex flex-wrap gap-2">
-            <a href="/api/backup">
-              <Button variant="outline" className="gap-1.5 rounded-xl">
-                <Download className="h-4 w-4" />
-                <span>Download Full Backup (.json)</span>
-              </Button>
-            </a>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleExportJson}
+              className="gap-1.5 rounded-xl"
+            >
+              <Download className="h-4 w-4" />
+              <span>Export JSON Backup</span>
+            </Button>
+
             <label className="inline-flex h-9 cursor-pointer items-center justify-center rounded-xl border border-input bg-background px-3.5 text-sm font-medium hover:bg-muted gap-1.5">
               <Upload className="h-4 w-4" />
-              <span>Restore Backup (.json)</span>
+              <span>Import JSON Backup</span>
               <input
                 type="file"
                 accept="application/json,.json"
@@ -776,75 +591,39 @@ export default function SettingsPage() {
                 className="hidden"
               />
             </label>
-            <a href="/api/export?format=csv&type=all">
-              <Button variant="outline" className="gap-1.5 rounded-xl">
-                <Download className="h-4 w-4" />
-                <span>Export Meals CSV</span>
-              </Button>
-            </a>
-            <a href="/api/export?format=csv&type=weight">
-              <Button variant="outline" className="gap-1.5 rounded-xl">
-                <Download className="h-4 w-4" />
-                <span>Export Weight CSV</span>
-              </Button>
-            </a>
-            <a href="/api/export?format=json">
-              <Button variant="outline" className="gap-1.5 rounded-xl">
-                <Download className="h-4 w-4" />
-                <span>Export All JSON</span>
-              </Button>
-            </a>
-          </div>
 
-          <div className="rounded-2xl border border-border p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="text-sm font-medium">
-                  Locally Stored Meal Photos ({uploads.length})
-                </div>
-                <div className="text-xs text-muted-foreground tabular-nums">
-                  Total disk usage: {Math.round(uploadsTotalBytes / 1024)} KB in{" "}
-                  <code>data/uploads/</code>
-                </div>
-              </div>
-              {uploads.length > 0 && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="destructive"
-                  onClick={handleClearAllImages}
-                  className="rounded-xl gap-1.5"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>Delete All Photos</span>
-                </Button>
-              )}
-            </div>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleExportMealsCsv}
+              className="gap-1.5 rounded-xl"
+            >
+              <Download className="h-4 w-4" />
+              <span>Export Meals CSV</span>
+            </Button>
 
-            {uploads.length > 0 && (
-              <div className="divide-y divide-border max-h-40 overflow-y-auto">
-                {uploads.map((f) => (
-                  <div
-                    key={f.filename}
-                    className="py-2 flex items-center justify-between text-xs"
-                  >
-                    <span className="font-mono truncate">{f.filename}</span>
-                    <div className="flex items-center gap-3 shrink-0">
-                      <span className="text-muted-foreground tabular-nums">
-                        {Math.round(f.sizeBytes / 1024)} KB
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteSingleImage(f.filename)}
-                        className="text-muted-foreground hover:text-destructive"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleExportWeightCsv}
+              className="gap-1.5 rounded-xl"
+            >
+              <Download className="h-4 w-4" />
+              <span>Export Weight CSV</span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                clearAllHistory();
+                setStatusMsg("Cleared all food, weight, exercise, and water history.");
+              }}
+              className="gap-1.5 rounded-xl ml-auto"
+            >
+              <Trash2 className="h-4 w-4" />
+              <span>Clear History</span>
+            </Button>
           </div>
         </CardContent>
       </Card>
