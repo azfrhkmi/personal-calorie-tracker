@@ -151,14 +151,14 @@ export const savedMealSchema = z.object({
 });
 
 export const aiFoodItemSchema = z.object({
-  name: z.string().trim().min(1).max(120),
-  local_name: z.string().trim().max(120).optional(),
+  name: z.string().trim().min(1).max(160),
+  local_name: z.string().trim().max(160).optional(),
   estimated_weight_g: z.number().min(1).max(3000),
-  portion_description: z.string().trim().max(120).optional(),
-  possible_ingredients: z.array(z.string().trim().max(80)).optional(),
-  cooking_method: z.string().trim().max(80).optional(),
+  portion_description: z.string().trim().max(180).optional(),
+  possible_ingredients: z.array(z.string().trim().max(100)).optional(),
+  cooking_method: z.string().trim().max(100).optional(),
   confidence: z.number().min(0).max(1),
-  uncertainty: z.string().trim().max(240).optional(),
+  uncertainty: z.string().trim().max(400).optional(),
   fallback_calories_per_100g: z.number().min(0).max(1000).optional(),
   fallback_protein_per_100g: z.number().min(0).max(100).optional(),
   fallback_carbs_per_100g: z.number().min(0).max(100).optional(),
@@ -167,7 +167,11 @@ export const aiFoodItemSchema = z.object({
 
 export const aiFoodRecognitionSchema = z.object({
   foods: z.array(aiFoodItemSchema).min(1).max(20),
-  notes: z.string().trim().max(500).default("Portion estimates are visual approximations."),
+  notes: z
+    .string()
+    .trim()
+    .max(600)
+    .default("Portion estimates are visual approximations."),
 });
 
 export const aiWeeklyInsightSchema = z.object({

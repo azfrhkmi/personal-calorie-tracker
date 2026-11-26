@@ -93,13 +93,15 @@ export async function runStatelessVisionFoodAnalysis(
         };
       } catch (err) {
         lastError = err;
-        // Zero Cost Policy: only switch among sibling Free Tier Flash models on 503 high-demand spikes;
-        // never retry on 429 quota exhaustion, auth errors, or malformed responses.
-        if (
-          !(err instanceof AIProviderError) ||
-          err.code !== "GEMINI_MODEL_OVERLOADED" ||
-          err.isQuotaError
-        ) {
+        // Zero Cost Policy: only switch among sibling Free Tier Flash models on 503 overload,
+        // timeout, or unavailable/retired model ID; never retry on 429 quota exhaustion or auth errors.
+        const retryableForFreeSibling =
+          err instanceof AIProviderError &&
+          !err.isQuotaError &&
+          (err.code === "GEMINI_MODEL_OVERLOADED" ||
+            err.code === "GEMINI_TIMEOUT" ||
+            err.code === "GEMINI_MODEL_UNAVAILABLE");
+        if (!retryableForFreeSibling) {
           throw err;
         }
       }

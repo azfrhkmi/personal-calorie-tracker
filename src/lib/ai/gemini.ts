@@ -15,8 +15,13 @@ import {
 export const VERIFIED_FREE_TIER_MODELS = [
   {
     id: "gemini-3.8-flash",
-    label: "Gemini 3.8 Flash (Recommended Free Tier)",
-    note: "Multimodal vision & structured JSON on Google AI Studio Free Tier.",
+    label: "Gemini 3.8 Flash (Latest Free Tier)",
+    note: "Multimodal vision & structured JSON; auto-retries via 3.5 Flash-Lite during demand spikes.",
+  },
+  {
+    id: "gemini-3.5-flash-lite",
+    label: "Gemini 3.5 Flash-Lite (Fast & Reliable Free Tier)",
+    note: "High-throughput low-latency Free Tier model; recommended when 3.8 Flash is busy.",
   },
   {
     id: "gemini-3.6-flash",
@@ -24,30 +29,25 @@ export const VERIFIED_FREE_TIER_MODELS = [
     note: "Alternative Free Tier Flash multimodal model.",
   },
   {
-    id: "gemini-3.5-flash-lite",
-    label: "Gemini 3.5 Flash-Lite (Free Tier)",
-    note: "Lightweight high-throughput Free Tier model.",
+    id: "gemini-3.7-flash",
+    label: "Gemini 3.7 Flash (Free Tier)",
+    note: "Alternative Free Tier Flash multimodal model.",
   },
   {
-    id: "gemini-2.5-flash",
-    label: "Gemini 2.5 Flash (Stable Free Tier)",
-    note: "Stable Free Tier Flash multimodal fallback model.",
-  },
-  {
-    id: "gemini-2.5-flash-lite",
-    label: "Gemini 2.5 Flash-Lite (Legacy Free Tier)",
-    note: "Maintained low-latency Free Tier option.",
+    id: "gemini-3.1-flash-lite",
+    label: "Gemini 3.1 Flash-Lite (Free Tier)",
+    note: "Lightweight Free Tier fallback option.",
   },
 ] as const;
 
 /**
- * Strict Free Tier Flash-only siblings used solely for temporary 503 overload retries
+ * Strict Free Tier Flash-only siblings used solely for temporary 503 overload / timeout / retired-model retries
  * (never used on 429 quota exhaustion and never includes paid-tier models).
  */
 export const FREE_TIER_OVERLOAD_FALLBACK_MODELS = [
-  "gemini-3.6-flash",
-  "gemini-2.5-flash",
   "gemini-3.5-flash-lite",
+  "gemini-3.6-flash",
+  "gemini-3.7-flash",
 ] as const;
 
 const PAID_ONLY_MODEL_PATTERNS = [
@@ -72,6 +72,62 @@ export function getGeminiApiKey(): string | null {
 
 export function hasGeminiApiKey(): boolean {
   return getGeminiApiKey() !== null;
+}
+
+const GEMINI_EXCLUDED_SCHEMA_KEYS = new Set([
+  "$schema",
+  "minItems",
+  "maxItems",
+  "minLength",
+  "maxLength",
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+  "multipleOf",
+  "pattern",
+  "default",
+  "additionalProperties",
+]);
+
+/**
+ * Converts a Zod schema into a compact JSON Schema safe for Gemini's structured
+ * output compiler (avoiding "too many states for serving" 400 errors) while
+ * keeping strict length/range enforcement in local Zod safeParse validation.
+ */
+export function toGeminiResponseJsonSchema(
+  schema: z.ZodType
+): Record<string, unknown> {
+  const stripConstraints = (node: unknown): unknown => {
+    if (Array.isArray(node)) {
+      return node.map(stripConstraints);
+    }
+    if (node && typeof node === "object") {
+      const out: Record<string, unknown> = {};
+      for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
+        if (GEMINI_EXCLUDED_SCHEMA_KEYS.has(key)) continue;
+        out[key] = stripConstraints(val);
+      }
+      return out;
+    }
+    return node;
+  };
+  return stripConstraints(z.toJSONSchema(schema)) as Record<string, unknown>;
+}
+
+function omitNullFields(node: unknown): unknown {
+  if (Array.isArray(node)) {
+    return node.map(omitNullFields);
+  }
+  if (node && typeof node === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
+      if (val === null) continue;
+      out[key] = omitNullFields(val);
+    }
+    return out;
+  }
+  return node;
 }
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -302,11 +358,11 @@ export async function analyzeFoodImageWithGemini(params: {
         ],
         config: {
           responseMimeType: "application/json",
-          responseJsonSchema: z.toJSONSchema(aiFoodRecognitionSchema),
+          responseJsonSchema: toGeminiResponseJsonSchema(aiFoodRecognitionSchema),
           temperature: 0.2,
         },
       }),
-      30000,
+      15000,
       "Gemini food vision analysis"
     );
     rawText = response.text;
@@ -324,7 +380,7 @@ export async function analyzeFoodImageWithGemini(params: {
   }
 
   try {
-    const parsedJson = JSON.parse(rawText);
+    const parsedJson = omitNullFields(JSON.parse(rawText));
     const validated = aiFoodRecognitionSchema.safeParse(parsedJson);
     if (!validated.success) {
       throw new AIProviderError(
@@ -373,7 +429,7 @@ Return structured JSON with:
         contents: prompt,
         config: {
           responseMimeType: "application/json",
-          responseJsonSchema: z.toJSONSchema(aiWeeklyInsightSchema),
+          responseJsonSchema: toGeminiResponseJsonSchema(aiWeeklyInsightSchema),
           temperature: 0.3,
         },
       }),

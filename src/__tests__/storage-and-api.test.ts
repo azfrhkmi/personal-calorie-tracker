@@ -354,7 +354,7 @@ describe("Stateless AI Food Scanner & Health Endpoints", () => {
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(spy).toHaveBeenCalledTimes(2);
-    expect(json.model).toBe("gemini-3.6-flash");
+    expect(json.model).toBe("gemini-3.5-flash-lite");
     expect(json.items[0].name).toBe("Taco");
 
     // Verify 429 quota exhaustion stops immediately with zero fallback calls

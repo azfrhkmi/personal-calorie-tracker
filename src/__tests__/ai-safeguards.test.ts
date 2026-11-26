@@ -3,10 +3,14 @@ import {
   classifyGeminiError,
   isBlockedPaidModel,
   testGeminiConnection,
+  toGeminiResponseJsonSchema,
 } from "../lib/ai/gemini";
 import { checkOllamaStatus } from "../lib/ai/ollama";
 import { AIProviderError } from "../lib/ai/types";
-import { aiFoodRecognitionSchema } from "../lib/validation";
+import {
+  aiFoodRecognitionSchema,
+  aiWeeklyInsightSchema,
+} from "../lib/validation";
 
 describe("Zero-Cost Gemini Safeguards & Ollama Optionality", () => {
   const originalKey = process.env.GEMINI_API_KEY;
@@ -86,6 +90,26 @@ describe("Zero-Cost Gemini Safeguards & Ollama Optionality", () => {
       foods: [{ name: "", estimated_weight_g: -10, confidence: 2.5 }],
     });
     expect(invalid.success).toBe(false);
+  });
+
+  it("strips state-heavy length and numeric bounds from Gemini responseJsonSchema", () => {
+    const foodJson = JSON.stringify(
+      toGeminiResponseJsonSchema(aiFoodRecognitionSchema)
+    );
+    const weeklyJson = JSON.stringify(
+      toGeminiResponseJsonSchema(aiWeeklyInsightSchema)
+    );
+    for (const serialized of [foodJson, weeklyJson]) {
+      expect(serialized).not.toContain("minItems");
+      expect(serialized).not.toContain("maxItems");
+      expect(serialized).not.toContain("maxLength");
+      expect(serialized).not.toContain("minLength");
+      expect(serialized).not.toContain("minimum");
+      expect(serialized).not.toContain("maximum");
+      expect(serialized).not.toContain("$schema");
+    }
+    expect(foodJson).toContain('"foods"');
+    expect(foodJson).toContain('"estimated_weight_g"');
   });
 
   it("gracefully handles missing local Ollama without crashing", async () => {
