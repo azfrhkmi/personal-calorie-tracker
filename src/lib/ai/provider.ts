@@ -1,4 +1,5 @@
 import {
+  FREE_TIER_OVERLOAD_FALLBACK_MODELS,
   analyzeFoodImageWithGemini,
   hasGeminiApiKey,
   isBlockedPaidModel,
@@ -72,17 +73,39 @@ export async function runStatelessVisionFoodAnalysis(
       );
     }
 
-    const data = await analyzeFoodImageWithGemini({
-      model,
-      base64Image: opts.base64Image,
-      mimeType: opts.mimeType,
-    });
+    const fallbackCandidates = FREE_TIER_OVERLOAD_FALLBACK_MODELS.filter(
+      (candidate) => candidate !== model && !isBlockedPaidModel(candidate)
+    ).slice(0, 2);
+    const modelsToTry = [model, ...fallbackCandidates];
 
-    return {
-      provider: "GEMINI",
-      model,
-      data,
-    };
+    let lastError: unknown;
+    for (const candidateModel of modelsToTry) {
+      try {
+        const data = await analyzeFoodImageWithGemini({
+          model: candidateModel,
+          base64Image: opts.base64Image,
+          mimeType: opts.mimeType,
+        });
+        return {
+          provider: "GEMINI",
+          model: candidateModel,
+          data,
+        };
+      } catch (err) {
+        lastError = err;
+        // Zero Cost Policy: only switch among sibling Free Tier Flash models on 503 high-demand spikes;
+        // never retry on 429 quota exhaustion, auth errors, or malformed responses.
+        if (
+          !(err instanceof AIProviderError) ||
+          err.code !== "GEMINI_MODEL_OVERLOADED" ||
+          err.isQuotaError
+        ) {
+          throw err;
+        }
+      }
+    }
+
+    throw lastError;
   }
 
   const endpoint =

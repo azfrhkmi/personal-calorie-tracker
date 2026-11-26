@@ -29,10 +29,25 @@ export const VERIFIED_FREE_TIER_MODELS = [
     note: "Lightweight high-throughput Free Tier model.",
   },
   {
+    id: "gemini-2.5-flash",
+    label: "Gemini 2.5 Flash (Stable Free Tier)",
+    note: "Stable Free Tier Flash multimodal fallback model.",
+  },
+  {
     id: "gemini-2.5-flash-lite",
     label: "Gemini 2.5 Flash-Lite (Legacy Free Tier)",
     note: "Maintained low-latency Free Tier option.",
   },
+] as const;
+
+/**
+ * Strict Free Tier Flash-only siblings used solely for temporary 503 overload retries
+ * (never used on 429 quota exhaustion and never includes paid-tier models).
+ */
+export const FREE_TIER_OVERLOAD_FALLBACK_MODELS = [
+  "gemini-3.6-flash",
+  "gemini-2.5-flash",
+  "gemini-3.5-flash-lite",
 ] as const;
 
 const PAID_ONLY_MODEL_PATTERNS = [
@@ -117,6 +132,21 @@ export function classifyGeminiError(err: unknown): AIProviderError {
       "GEMINI_INVALID_KEY",
       "Gemini API key was rejected. Verify GEMINI_API_KEY in .env.local from Google AI Studio.",
       401,
+      false
+    );
+  }
+
+  if (
+    status === 503 ||
+    lower.includes('"code":503') ||
+    lower.includes("high demand") ||
+    lower.includes('"status":"unavailable"') ||
+    lower.includes("overloaded")
+  ) {
+    return new AIProviderError(
+      "GEMINI_MODEL_OVERLOADED",
+      "This Gemini Free Tier model is temporarily busy on Google's servers (503 high demand). Please retry or choose another Free Tier Flash model in Settings.",
+      503,
       false
     );
   }

@@ -59,6 +59,18 @@ describe("Zero-Cost Gemini Safeguards & Ollama Optionality", () => {
     expect(err.message).toContain("Gemini free quota reached");
   });
 
+  it("classifies 503 high-demand errors cleanly as GEMINI_MODEL_OVERLOADED", () => {
+    const err = classifyGeminiError(
+      new Error(
+        '{"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}'
+      )
+    );
+    expect(err.code).toBe("GEMINI_MODEL_OVERLOADED");
+    expect(err.httpStatus).toBe(503);
+    expect(err.isQuotaError).toBe(false);
+    expect(err.message).not.toContain('{"error"');
+  });
+
   it("validates structured AI food JSON output strictly with Zod", () => {
     const valid = aiFoodRecognitionSchema.safeParse({
       foods: [

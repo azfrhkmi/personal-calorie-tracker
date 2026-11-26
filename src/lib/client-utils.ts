@@ -29,7 +29,8 @@ export async function compressImageFile(
     });
 
     let { width, height } = img;
-    if (width > maxDimension || height > maxDimension) {
+    const wasResized = width > maxDimension || height > maxDimension;
+    if (wasResized) {
       if (width >= height) {
         height = Math.round((height * maxDimension) / width);
         width = maxDimension;
@@ -59,19 +60,26 @@ export async function compressImageFile(
       );
     });
 
-    const compressedFile = new File(
-      [blob],
-      file.name.replace(/\.[^.]+$/, "") + ".jpg",
-      { type: "image/jpeg" }
-    );
-    const previewUrl = URL.createObjectURL(blob);
+    const keepOriginal =
+      !wasResized &&
+      file.size <= 3_500_000 &&
+      (file.type === "image/jpeg" || file.type === "image/webp") &&
+      blob.size >= file.size;
+
+    const finalBlob: Blob = keepOriginal ? file : blob;
+    const finalFile = keepOriginal
+      ? file
+      : new File([blob], file.name.replace(/\.[^.]+$/, "") + ".jpg", {
+          type: "image/jpeg",
+        });
+    const previewUrl = URL.createObjectURL(finalBlob);
 
     return {
-      blob,
-      file: compressedFile,
+      blob: finalBlob,
+      file: finalFile,
       previewUrl,
       originalBytes: file.size,
-      compressedBytes: blob.size,
+      compressedBytes: finalBlob.size,
       width: canvas.width,
       height: canvas.height,
     };

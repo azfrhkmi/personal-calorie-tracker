@@ -319,4 +319,69 @@ describe("Stateless AI Food Scanner & Health Endpoints", () => {
     expect(json.code).toBe("GEMINI_MALFORMED_RESPONSE");
     expect(json.isQuotaError).toBe(false);
   });
+
+  it("retries with another Free Tier Flash model on 503 overload, but never retries on 429 quota exhaustion", async () => {
+    const spy = vi
+      .spyOn(geminiModule, "analyzeFoodImageWithGemini")
+      .mockRejectedValueOnce(
+        new AIProviderError(
+          "GEMINI_MODEL_OVERLOADED",
+          "Model busy (503).",
+          503,
+          false
+        )
+      )
+      .mockResolvedValueOnce({
+        foods: [{ name: "Taco", estimated_weight_g: 150, confidence: 0.9 }],
+        notes: "Retried on sibling Free Tier Flash model.",
+      });
+
+    const { POST } = await import("../app/api/ai/scan/route");
+    const form = new FormData();
+    form.append(
+      "image",
+      new File([Buffer.from("fake-jpeg")], "tacos.jpg", { type: "image/jpeg" })
+    );
+    form.append("provider", "GEMINI");
+    form.append("geminiModel", "gemini-3.8-flash");
+
+    const res = await POST(
+      new Request("http://localhost/api/ai/scan", {
+        method: "POST",
+        body: form,
+      })
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(json.model).toBe("gemini-3.6-flash");
+    expect(json.items[0].name).toBe("Taco");
+
+    // Verify 429 quota exhaustion stops immediately with zero fallback calls
+    spy.mockReset();
+    spy.mockRejectedValueOnce(
+      new AIProviderError(
+        "GEMINI_QUOTA_EXHAUSTED",
+        "Gemini free quota reached.",
+        429,
+        true
+      )
+    );
+    const form2 = new FormData();
+    form2.append(
+      "image",
+      new File([Buffer.from("fake-jpeg")], "tacos.jpg", { type: "image/jpeg" })
+    );
+    form2.append("provider", "GEMINI");
+    form2.append("geminiModel", "gemini-3.8-flash");
+
+    const quotaRes = await POST(
+      new Request("http://localhost/api/ai/scan", {
+        method: "POST",
+        body: form2,
+      })
+    );
+    expect(quotaRes.status).toBe(429);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
 });
